@@ -1,0 +1,15 @@
+[workspace]
+members = [
+    "esp",
+    "esp-jni",
+    "ike-jni",
+    "ike-wire",
+    "ike-crypto",
+    "eap-mschapv2",
+    "cert-auth",
+    "nat",
+    "mobike",
+    "fd-io",
+    "ike",
+    ]
+resolver = "2"

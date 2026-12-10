@@ -1,0 +1,9 @@
+[package]
+name = "eap-mschapv2"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+md4 = { version = "0.10", default-features = false }
+des = { version = "0.8", default-features = false }
+sha1 = { version = "0.10", default-features = false }
