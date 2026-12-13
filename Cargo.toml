@@ -1,0 +1,13 @@
+[workspace]
+members = [
+    "crates/esp",
+    "crates/ike-wire",
+    "crates/ike-crypto",
+    "crates/eap-mschapv2",
+    "crates/cert-auth",
+    "crates/nat",
+    "crates/mobike",
+    "crates/fd-io",
+    "crates/ike",
+    ]
+resolver = "2"

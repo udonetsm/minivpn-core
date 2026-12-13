@@ -1,0 +1,14 @@
+[package]
+name = "ike-crypto"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+hmac = { version = "0.13", default-features = false }
+sha1 = { version = "0.11", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+aes = { version = "0.9", default-features = false }
+cbc = { version = "0.2", default-features = false }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes"] }
+crypto-bigint = { version = "0.7", default-features = false }
+p256 = { version = "0.14", default-features = false, features = ["ecdh"] }
