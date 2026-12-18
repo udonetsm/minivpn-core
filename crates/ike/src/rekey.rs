@@ -22,6 +22,46 @@ use ike_wire::notify;
 
 /// Octets of our nonce (RFC 7296, section 3.9).
 const NONCE_LEN: usize = 32;
+/// Largest nonce accepted by the IKEv2 wire format (RFC 7296, section 3.9).
+const NONCE_MAX: usize = 256;
+
+/// Nonces of one CREATE_CHILD_SA rekey exchange (RFC 7296, section 2.8.1).
+/// The value is owned so both peers' exchanges can be compared after either
+/// response arrives. No allocation is needed in the `no_std` core.
+#[derive(Clone, Copy)]
+pub struct RekeyNonces {
+    ni: [u8; NONCE_MAX],
+    ni_len: usize,
+    nr: [u8; NONCE_MAX],
+    nr_len: usize,
+}
+
+impl RekeyNonces {
+    /// Copies a valid initiator/responder nonce pair.
+    pub fn new(ni: &[u8], nr: &[u8]) -> Result<Self, Error> {
+        let ni = nonce::parse(ni)?;
+        let nr = nonce::parse(nr)?;
+        let mut value = Self {
+            ni: [0; NONCE_MAX],
+            ni_len: ni.len(),
+            nr: [0; NONCE_MAX],
+            nr_len: nr.len(),
+        };
+        value.ni[..ni.len()].copy_from_slice(ni);
+        value.nr[..nr.len()].copy_from_slice(nr);
+        Ok(value)
+    }
+
+    /// Initiator nonce (Ni).
+    pub fn initiator(&self) -> &[u8] { &self.ni[..self.ni_len] }
+
+    /// Responder nonce (Nr).
+    pub fn responder(&self) -> &[u8] { &self.nr[..self.nr_len] }
+
+    /// Pair in the order expected by [`keeps_ours`].
+    pub fn pair(&self) -> (&[u8], &[u8]) { (self.initiator(), self.responder()) }
+}
+
 /// Longest public value or shared secret (RFC 3526, section 4).
 const DH_MAX: usize = 384;
 /// Octets of a private DH value, at most (RFC 3526, section 8).
@@ -86,6 +126,16 @@ impl IkeRekey {
     /// (RFC 7296, section 2.18). NO_ADDITIONAL_SAS is `Peer`: the peer
     /// refused or a collision happened (section 2.8.1).
     pub fn response(&self, sa: &mut IkeSa, msg: &mut [u8]) -> Result<IkeSa, Error> {
+        self.response_with_nonces(sa, msg).map(|(new_sa, _)| new_sa)
+    }
+
+    /// Reads the response and also returns the Ni/Nr pair needed to resolve
+    /// a simultaneous rekey (RFC 7296, section 2.8.1).
+    pub fn response_with_nonces(
+        &self,
+        sa: &mut IkeSa,
+        msg: &mut [u8],
+    ) -> Result<(IkeSa, RekeyNonces), Error> {
         let opened = protect::open(sa, msg)?;
         if !opened.is_response()
             || opened.header.exchange_type != CREATE_CHILD_SA
@@ -116,6 +166,7 @@ impl IkeRekey {
         let (Some(chosen), Some(key), Some(nr)) = (chosen, key, nr) else {
             return Err(Error::Incomplete);
         };
+        let nonces = RekeyNonces::new(&self.ni, nr)?;
         if chosen.dh != Some(wire_sa::DH_MODP_2048)
             || key.group != wire_sa::DH_MODP_2048
             || key.data.len() != DhGroup::Modp2048.public_len()
@@ -135,7 +186,7 @@ impl IkeRekey {
             true,
         )?;
         shared.fill(0);
-        Ok(new)
+        Ok((new, nonces))
     }
 }
 
@@ -148,12 +199,12 @@ impl IkeRekey {
 /// INVALID_KE_PAYLOAD with the group we take (section 3.10.1). A
 /// retransmission is `BadHeader`: the caller resends its cached response.
 /// Collisions (section 2.8.1) are decided by the caller before this call.
-pub fn respond(
+pub fn respond_with_nonces(
     sa: &mut IkeSa,
     request: &Opened,
     rng: &mut dyn Random,
     out: &mut [u8],
-) -> Result<Answer<IkeSa>, Error> {
+) -> Result<Answer<(IkeSa, RekeyNonces)>, Error> {
     let id = request.header.message_id;
     if request.is_response()
         || request.header.exchange_type != CREATE_CHILD_SA
@@ -221,6 +272,7 @@ pub fn respond(
         rng.fill(&mut spi_r);
     }
     let spi_i: [u8; 8] = choice.spi.try_into().map_err(|_| Error::SpiLength)?;
+    let nonces = RekeyNonces::new(ni, &nr)?;
     let new = IkeSa::rekeyed(
         sa,
         suite,
@@ -252,7 +304,21 @@ pub fn respond(
     shared.fill(0);
     Ok(Answer {
         len,
-        created: Some(new),
+        created: Some((new, nonces)),
+    })
+}
+
+/// Backwards-compatible responder API when collision nonce data is not needed.
+pub fn respond(
+    sa: &mut IkeSa,
+    request: &Opened,
+    rng: &mut dyn Random,
+    out: &mut [u8],
+) -> Result<Answer<IkeSa>, Error> {
+    let answer = respond_with_nonces(sa, request, rng, out)?;
+    Ok(Answer {
+        len: answer.len,
+        created: answer.created.map(|(new_sa, _)| new_sa),
     })
 }
 

@@ -241,6 +241,31 @@ impl Handshake {
         real_message2: &[u8],
         routes: &mut [Cidr],
     ) -> Result<Established, Error> {
+        let auth = reply.auth()?.ok_or(Error::Incomplete)?;
+        if auth.method != wire_auth::SHARED_KEY_MIC {
+            return Err(Error::Unsupported);
+        }
+        self.finish_with_auth(reply, Some(secret), real_message2, routes, |_, _, _, _, _| false)
+    }
+
+    /// Completes IKE_AUTH after validating the responder AUTH payload.
+    ///
+    /// Shared-key AUTH is verified with `secret` (PSK or EAP MSK). For
+    /// signature AUTH, `secret` is `None` and `verify_signature` receives
+    /// the AUTH method/data and the three RFC 7296 signed octets. Certificate
+    /// path building and public-key verification deliberately stay in the
+    /// caller (`cert-auth`), keeping this core independent of PKI policy.
+    pub fn finish_with_auth<F>(
+        &mut self,
+        reply: &Reply,
+        secret: Option<&[u8]>,
+        real_message2: &[u8],
+        routes: &mut [Cidr],
+        verify_signature: F,
+    ) -> Result<Established, Error>
+    where
+        F: FnOnce(u8, &[u8], &[u8], &[u8], &[u8]) -> bool,
+    {
         let (mut sa_body, mut cp_body, mut tsi, mut tsr) = (None, None, None, None);
         for payload in reply.opened.payloads().flatten() {
             match payload.kind {
@@ -262,21 +287,31 @@ impl Handshake {
         if self.idr_len == 0 {
             return Err(Error::Incomplete);
         }
-        // Only the key based method is checked here; a signature is checked
-        // by the caller with `cert-auth` (RFC 7296, section 3.8).
-        if auth.method != wire_auth::SHARED_KEY_MIC {
-            return Err(Error::Unsupported);
-        }
-        let mut want = [0u8; PRF_MAX_LEN];
-        let n = auth_value(
-            self.sa.suite.prf,
-            secret,
-            (real_message2, &self.ni),
-            (self.sa.sk_p(false), &self.idr[..self.idr_len]),
-            &mut want,
-        )?;
-        if !constant_time_eq(&want[..n], auth.data) {
-            return Err(Error::AuthFailed);
+        if auth.method == wire_auth::SHARED_KEY_MIC {
+            let secret = secret.ok_or(Error::AuthFailed)?;
+            let mut want = [0u8; PRF_MAX_LEN];
+            let n = auth_value(
+                self.sa.suite.prf,
+                secret,
+                (real_message2, &self.ni),
+                (self.sa.sk_p(false), &self.idr[..self.idr_len]),
+                &mut want,
+            )?;
+            if !constant_time_eq(&want[..n], auth.data) {
+                return Err(Error::AuthFailed);
+            }
+        } else {
+            let mut maced_id = [0u8; PRF_MAX_LEN];
+            let n = self.maced_idr(&mut maced_id)?;
+            if !verify_signature(
+                auth.method,
+                auth.data,
+                real_message2,
+                &self.ni,
+                &maced_id[..n],
+            ) {
+                return Err(Error::AuthFailed);
+            }
         }
 
         let chosen = select::response(

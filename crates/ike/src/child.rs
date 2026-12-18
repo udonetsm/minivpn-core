@@ -12,6 +12,7 @@ use crate::emit;
 use crate::offers;
 use crate::protect::{self, Answer, Kind, Opened, CREATE_CHILD_SA};
 use crate::random::Random;
+use crate::rekey::RekeyNonces;
 use crate::sa::IkeSa;
 use crate::select;
 use crate::ts;
@@ -251,6 +252,15 @@ impl ChildRekey {
     /// retry with PFS, `InvalidKe` names the group to use, NO_ADDITIONAL_SAS
     /// means a collision (section 2.8.1).
     pub fn response(&self, sa: &mut IkeSa, msg: &mut [u8]) -> Result<ChildSa, Error> {
+        self.response_with_nonces(sa, msg).map(|(child, _)| child)
+    }
+
+    /// Reads the response and also returns both nonces for collision handling.
+    pub fn response_with_nonces(
+        &self,
+        sa: &mut IkeSa,
+        msg: &mut [u8],
+    ) -> Result<(ChildSa, RekeyNonces), Error> {
         let opened = protect::open(sa, msg)?;
         if !opened.is_response()
             || opened.header.exchange_type != CREATE_CHILD_SA
@@ -283,6 +293,7 @@ impl ChildRekey {
         let (Some(chosen), Some(nr), Some(tsi), Some(tsr)) = (chosen, nr, tsi, tsr) else {
             return Err(Error::Incomplete);
         };
+        let nonces = RekeyNonces::new(&self.ni, nr)?;
         ts::narrowed(&[ANY], tsi)?;
         ts::narrowed(&[ANY], tsr)?;
         // The chosen group is the one of our KE (RFC 7296, section 1.2).
@@ -309,7 +320,7 @@ impl ChildRekey {
             true,
         )?;
         shared.fill(0);
-        Ok(child)
+        Ok((child, nonces))
     }
 }
 
@@ -330,12 +341,12 @@ pub struct Rekeyed {
 /// sections 1.3 and 3.10.1). A retransmission (`Request::Retransmission`) is
 /// not answered here: the caller resends its cached response.
 /// Collisions (section 2.8.1) are decided by the caller before this call.
-pub fn respond(
+pub fn respond_with_nonces(
     sa: &mut IkeSa,
     request: &Opened,
     rng: &mut dyn Random,
     out: &mut [u8],
-) -> Result<Answer<Rekeyed>, Error> {
+) -> Result<Answer<(Rekeyed, RekeyNonces)>, Error> {
     let id = request.header.message_id;
     if request.is_response()
         || request.header.exchange_type != CREATE_CHILD_SA
@@ -408,6 +419,7 @@ pub fn respond(
     fresh_spi(&mut spi_in, rng);
     let mut nr = [0u8; NONCE_LEN];
     rng.fill(&mut nr);
+    let nonces = RekeyNonces::new(ni, &nr)?;
     let spi_out: [u8; 4] = choice.spi.try_into().map_err(|_| Error::SpiLength)?;
     let cipher = ChildSa::cipher_of(choice.encr, Some(choice.key_bits), choice.integ)?;
     let child = ChildSa::derive(
@@ -448,7 +460,21 @@ pub fn respond(
     private.fill(0);
     Ok(Answer {
         len,
-        created: Some(Rekeyed { child, replaced }),
+        created: Some((Rekeyed { child, replaced }, nonces)),
+    })
+}
+
+/// Backwards-compatible responder API when collision nonce data is not needed.
+pub fn respond(
+    sa: &mut IkeSa,
+    request: &Opened,
+    rng: &mut dyn Random,
+    out: &mut [u8],
+) -> Result<Answer<Rekeyed>, Error> {
+    let answer = respond_with_nonces(sa, request, rng, out)?;
+    Ok(Answer {
+        len: answer.len,
+        created: answer.created.map(|(rekeyed, _)| rekeyed),
     })
 }
 
