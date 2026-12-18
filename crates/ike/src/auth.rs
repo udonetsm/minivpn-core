@@ -108,6 +108,11 @@ impl Handshake {
         &self.ni
     }
 
+    /// Peer's nonce of IKE_SA_INIT.
+    pub fn nonce_r(&self) -> &[u8] {
+        &self.nr[..self.nr_len]
+    }
+
     /// Gives the IKE SA when the login is over.
     pub fn into_sa(self) -> IkeSa {
         self.sa
