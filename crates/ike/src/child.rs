@@ -42,10 +42,10 @@ pub struct Cipher {
 /// A Child SA: SPIs, algorithms and keys. The keys are the caller's to wipe.
 #[derive(Clone)]
 pub struct ChildSa {
-    spi_out: [u8; 4],
-    spi_in: [u8; 4],
-    cipher: Cipher,
-    keymat: [u8; KEYMAT_MAX],
+    pub spi_out: [u8; 4],
+    pub spi_in: [u8; 4],
+    pub cipher: Cipher,
+    pub keymat: [u8; KEYMAT_MAX],
     /// Octets of one direction.
     half: usize,
     /// True if we sent the request that made it (RFC 7296, section 2.17).
