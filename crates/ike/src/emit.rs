@@ -16,13 +16,13 @@ pub trait Sink {
 
 impl Sink for Builder<'_> {
     fn put(&mut self, kind: u8, body: &[u8]) -> Result<(), ike_wire::Error> {
-        self.doit(kind, body)
+        self.append(kind, body)
     }
 }
 
 impl Sink for Chain<'_> {
     fn put(&mut self, kind: u8, body: &[u8]) -> Result<(), ike_wire::Error> {
-        self.doit(kind, body)
+        self.append(kind, body)
     }
 }
 
@@ -57,7 +57,7 @@ pub fn notify_spi(
 
 /// Nonce payload (RFC 7296, section 3.9).
 pub fn nonce(sink: &mut impl Sink, value: &[u8]) -> Result<(), Error> {
-    Ok(sink.put(nonce::PAYLOAD, nonce::doit(value)?)?)
+    Ok(sink.put(nonce::PAYLOAD, nonce::parse(value)?)?)
 }
 
 /// KE payload (RFC 7296, section 3.4).
@@ -83,7 +83,7 @@ pub fn peer_error(payloads: Payloads) -> Result<(), Error> {
         if payload.kind != notify::PAYLOAD {
             continue;
         }
-        let n = Notify::doit(payload.data)?;
+        let n = Notify::parse(payload.data)?;
         if !n.is_error() {
             continue;
         }
@@ -101,6 +101,6 @@ pub fn find_notify<'a>(payloads: Payloads<'a>, kind: u16) -> Option<Notify<'a>> 
     payloads
         .flatten()
         .filter(|p| p.kind == notify::PAYLOAD)
-        .filter_map(|p| Notify::doit(p.data).ok())
+        .filter_map(|p| Notify::parse(p.data).ok())
         .find(|n| n.kind == kind)
 }

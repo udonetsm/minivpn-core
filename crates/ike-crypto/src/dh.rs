@@ -5,7 +5,7 @@
 //! secure RNG for every exchange, never reused (RFC 6989, section 2.2).
 
 use crypto_bigint::modular::FixedMontyForm;
-use crypto_bigint::{Odd, U2048, U3072};
+use crypto_bigint::{Odd, U256, U2048, U3072};
 use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::{ecdh, PublicKey, SecretKey};
 
@@ -17,6 +17,11 @@ const MODP_PRIVATE_LEN: usize = 40;
 const ECP256_LEN: usize = 32;
 /// SEC 1 tag of an uncompressed point; not sent in KE (RFC 5903, section 7).
 const UNCOMPRESSED: u8 = 4;
+
+const P256_ORDER: U256 = U256::from_be_hex(
+    "\
+     FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551",
+);
 
 /// Prime of group 14 (RFC 3526, section 3).
 const P14: U2048 = U2048::from_be_hex(
@@ -105,6 +110,15 @@ modp!(modp3072, U3072, P15);
 
 /// A scalar in `[1, n-1]` (RFC 5903, section 2).
 fn ecp_secret(private: &[u8]) -> Result<SecretKey, Error> {
+    if private.len() != ECP256_LEN {
+        return Err(Error::PrivateKey);
+    }
+
+    let scalar = U256::from_be_slice(private);
+    if private.iter().all(|&byte| byte == 0) || scalar >= P256_ORDER {
+    return Err(Error::PrivateKey);
+}
+
     SecretKey::from_slice(private).map_err(|_| Error::PrivateKey)
 }
 
@@ -205,3 +219,130 @@ impl DhGroup {
         Ok(())
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc3526_sec8_unit_dh_modp_private_constants() {
+        // RFC 3526, Section 8: MODP private exponents use 320 bits for the estimate in this implementation.
+        assert_eq!(MODP_PRIVATE_LEN, 40);
+        assert_eq!(P14.to_be_bytes().len(), U2048::BYTES);
+        assert_eq!(P15.to_be_bytes().len(), U3072::BYTES);
+    }
+
+    #[test]
+    fn rfc5903_sec7_unit_dh_ecp256_constants() {
+        // RFC 5903, Section 7: P-256 uses 32-octet coordinates and the SEC1 tag is outside KE data.
+        assert_eq!(ECP256_LEN, 32);
+        assert_eq!(UNCOMPRESSED, 4);
+    }
+
+    #[test]
+    fn rfc5903_sec2_unit_dh_ecp_secret_rejects_invalid_scalars() {
+        // RFC 5903, Section 2: P-256 scalar must be in [1, n-1].
+        assert_eq!(ecp_secret(&[0u8; 32]), Err(Error::PrivateKey));
+        assert_eq!(ecp_secret(&[0x01; 31]), Err(Error::PrivateKey));
+
+        let n = [
+            0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84,
+            0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51,
+        ];
+        assert_eq!(ecp_secret(&n), Err(Error::PrivateKey));
+        assert!(ecp_secret(&[0x01; 32]).is_ok());
+    }
+
+    #[test]
+    fn rfc5903_sec8_1_unit_dh_ecp256_public_test_vector() {
+        // RFC 5903, Section 8.1: The P-256 public key is the concatenation of x and y coordinates.
+        let private = [
+            0xc8, 0x8f, 0x01, 0xf5, 0x10, 0xd9, 0xac, 0x3f,
+            0x70, 0xa2, 0x92, 0xda, 0xa2, 0x31, 0x6d, 0xe5,
+            0x44, 0xe9, 0xaa, 0xb8, 0xaf, 0xe8, 0x40, 0x49,
+            0xc6, 0x2a, 0x9c, 0x57, 0x86, 0x2d, 0x14, 0x33,
+        ];
+        let expected = [
+            0xda, 0xd0, 0xb6, 0x53, 0x94, 0x22, 0x1c, 0xf9,
+            0xb0, 0x51, 0xe1, 0xfe, 0xca, 0x57, 0x87, 0xd0,
+            0x98, 0xdf, 0xe6, 0x37, 0xfc, 0x90, 0xb9, 0xef,
+            0x94, 0x5d, 0x0c, 0x37, 0x72, 0x58, 0x11, 0x80,
+            0x52, 0x71, 0xa0, 0x46, 0x1c, 0xdb, 0x82, 0x52,
+            0xd6, 0x1f, 0x1c, 0x45, 0x6f, 0xa3, 0xe5, 0x9a,
+            0xb1, 0xf4, 0x5b, 0x33, 0xac, 0xcf, 0x5f, 0x58,
+            0x38, 0x9e, 0x05, 0x77, 0xb8, 0x99, 0x0b, 0xb3,
+        ];
+
+        let mut actual = [0u8; 64];
+        ecp256_public(&private, &mut actual).unwrap();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn rfc6989_sec2_1_unit_dh_modp_peer_validation() {
+        // RFC 6989, Section 2.1: MODP shared computation rejects peer values 0, 1, and p-1.
+        let private = [0x05; 40];
+
+        let mut out14 = [0u8; 256];
+        assert_eq!(modp2048(&private, Some(&[0u8; 256]), &mut out14), Err(Error::PublicValue));
+        assert_eq!(modp2048(&private, Some(&P14.wrapping_sub(&U2048::ONE).to_be_bytes()), &mut out14), Err(Error::PublicValue));
+
+        let mut out15 = [0u8; 384];
+        assert_eq!(modp3072(&private, Some(&[0u8; 384]), &mut out15), Err(Error::PublicValue));
+        assert_eq!(modp3072(&private, Some(&P15.wrapping_sub(&U3072::ONE).to_be_bytes()), &mut out15), Err(Error::PublicValue));
+    }
+
+    #[test]
+    fn rfc6989_sec2_3_unit_dh_ecp256_peer_validation() {
+        // RFC 6989, Section 2.3: P-256 shared computation validates the peer point.
+        let private = [0x05; 32];
+        let mut out = [0u8; 32];
+
+        assert_eq!(
+            ecp256_shared(&private, &[0u8; 64], &mut out),
+            Err(Error::PublicValue)
+        );
+        assert_eq!(
+            ecp256_shared(&private, &[0xff; 64], &mut out),
+            Err(Error::PublicValue)
+        );
+    }
+
+    #[test]
+    fn rfc5903_sec8_1_unit_dh_ecp256_shared_test_vector() {
+        // RFC 5903, Section 8.1: P-256 shared secret consists of the x coordinate of the common point.
+        let private = [
+            0xc8, 0x8f, 0x01, 0xf5, 0x10, 0xd9, 0xac, 0x3f,
+            0x70, 0xa2, 0x92, 0xda, 0xa2, 0x31, 0x6d, 0xe5,
+            0x44, 0xe9, 0xaa, 0xb8, 0xaf, 0xe8, 0x40, 0x49,
+            0xc6, 0x2a, 0x9c, 0x57, 0x86, 0x2d, 0x14, 0x33,
+        ];
+        let peer = [
+            0xd1, 0x2d, 0xfb, 0x52, 0x89, 0xc8, 0xd4, 0xf8,
+            0x12, 0x08, 0xb7, 0x02, 0x70, 0x39, 0x8c, 0x34,
+            0x22, 0x96, 0x97, 0x0a, 0x0b, 0xcc, 0xb7, 0x4c,
+            0x73, 0x6f, 0xc7, 0x55, 0x44, 0x94, 0xbf, 0x63,
+            0x56, 0xfb, 0xf3, 0xca, 0x36, 0x6c, 0xc2, 0x3e,
+            0x81, 0x57, 0x85, 0x4c, 0x13, 0xc5, 0x8d, 0x6a,
+            0xac, 0x23, 0xf0, 0x46, 0xad, 0xa3, 0x0f, 0x83,
+            0x53, 0xe7, 0x4f, 0x33, 0x03, 0x98, 0x72, 0xab,
+        ];
+        let expected = [
+            0xd6, 0x84, 0x0f, 0x6b, 0x42, 0xf6, 0xed, 0xaf,
+            0xd1, 0x31, 0x16, 0xe0, 0xe1, 0x25, 0x65, 0x20,
+            0x2f, 0xef, 0x8e, 0x9e, 0xce, 0x7d, 0xce, 0x03,
+            0x81, 0x24, 0x64, 0xd0, 0x4b, 0x94, 0x42, 0xde,
+        ];
+
+        let mut actual = [0u8; 32];
+        ecp256_shared(&private, &peer, &mut actual).unwrap();
+        assert_eq!(actual, expected);
+    }
+}
+
+
+
+

@@ -52,7 +52,7 @@ fn rfc7296_sec3_3_single_proposal_parsing() {
     let mut buf = [0u8; 128];
     let len = sa::write(&[offer], &mut buf).expect("Writing valid SA offer MUST succeed");
 
-    let mut proposals = sa::Proposals::doit(&buf[..len]);
+    let mut proposals = sa::Proposals::parse(&buf[..len]);
     let prop = proposals
         .next()
         .expect("Proposals iterator MUST yield proposal 1")
@@ -104,7 +104,7 @@ fn rfc7296_sec3_3_1_multiple_proposals_parsing() {
     let mut buf = [0u8; 256];
     let len = sa::write(&offers, &mut buf).expect("Writing multiple offers MUST succeed");
 
-    let mut proposals = sa::Proposals::doit(&buf[..len]);
+    let mut proposals = sa::Proposals::parse(&buf[..len]);
 
     // First proposal
     let p1 = proposals.next().unwrap().unwrap();
@@ -142,7 +142,7 @@ fn rfc7296_sec3_3_5_key_length_attribute_parsing() {
     let mut buf = [0u8; 64];
     let len = sa::write(&[offer], &mut buf).unwrap();
 
-    let mut proposals = sa::Proposals::doit(&buf[..len]);
+    let mut proposals = sa::Proposals::parse(&buf[..len]);
     let prop = proposals.next().unwrap().unwrap();
     let mut transforms_iter = prop.transforms;
     let transform = transforms_iter.next().unwrap().unwrap();
@@ -173,7 +173,7 @@ fn rfc7296_sec3_3_6_unsupported_or_repeated_attribute_flagged() {
     // Attribute 2 (Duplicate!): Key Length = 128 (0x800E, 0x0080)
     buf.extend_from_slice(&[0x80, 0x0e, 0x00, 0x80]);
 
-    let mut proposals = sa::Proposals::doit(&buf);
+    let mut proposals = sa::Proposals::parse(&buf);
     let prop = proposals.next().unwrap().unwrap();
     let mut transforms = prop.transforms;
     let transform = transforms.next().unwrap().unwrap();
@@ -205,7 +205,7 @@ fn rfc7296_sec3_3_write_and_parse_roundtrip() {
     let mut buf = [0u8; 128];
     let written = sa::write(&[offer], &mut buf).expect("Roundtrip write MUST succeed");
 
-    let mut proposals = sa::Proposals::doit(&buf[..written]);
+    let mut proposals = sa::Proposals::parse(&buf[..written]);
     let prop = proposals.next().unwrap().unwrap();
 
     let read_transforms: Vec<_> = prop.transforms.map(|t| t.unwrap()).collect();
@@ -219,7 +219,7 @@ fn rfc7296_sec3_3_empty_proposals_rejection() {
     let err = sa::write(&[], &mut buf).expect_err("Empty offers array MUST return Error::Malformed");
     assert_eq!(err, Error::Malformed);
 
-    let mut proposals = sa::Proposals::doit(&[]);
+    let mut proposals = sa::Proposals::parse(&[]);
     let err = proposals
         .next()
         .unwrap()
@@ -231,7 +231,7 @@ fn rfc7296_sec3_3_empty_proposals_rejection() {
 fn rfc7296_sec3_3_1_truncated_proposal_substructure() {
     // RFC 7296, Section 3.3.1: Proposal substructure shorter than FIXED_LEN (8 octets) MUST return Error::Malformed
     let short_body = [0u8; 7]; // 7 octets < 8
-    let mut proposals = sa::Proposals::doit(&short_body);
+    let mut proposals = sa::Proposals::parse(&short_body);
 
     let err = proposals.next().unwrap().expect_err("Proposal shorter than 8 octets MUST return Error::Malformed");
     assert_eq!(err, Error::Malformed);
@@ -245,7 +245,7 @@ fn rfc7296_sec3_3_1_invalid_proposal_length_exceeds_buffer() {
     buf[1] = 0; // RESERVED: 0
     buf[2..4].copy_from_slice(&100u16.to_be_bytes()); // Length: 100 (exceeds buffer of 12)
 
-    let mut proposals = sa::Proposals::doit(&buf);
+    let mut proposals = sa::Proposals::parse(&buf);
     let err = proposals.next().unwrap().expect_err("Proposal length exceeding buffer size MUST return Error::Malformed");
     assert_eq!(err, Error::Malformed);
 }
@@ -257,7 +257,7 @@ fn rfc7296_sec3_3_1_invalid_last_substructure_flag() {
     buf[0] = 5; // Invalid Last Substruc value (neither 0 nor 2)
     buf[2..4].copy_from_slice(&16u16.to_be_bytes());
 
-    let mut proposals = sa::Proposals::doit(&buf);
+    let mut proposals = sa::Proposals::parse(&buf);
     let err = proposals.next().unwrap().expect_err("Invalid Last Substruc value MUST return Error::Malformed");
     assert_eq!(err, Error::Malformed);
 }
@@ -271,7 +271,7 @@ fn rfc7296_sec3_3_1_more_proposals_flag_with_no_remaining_bytes() {
     buf[4..8].copy_from_slice(&[1, 1, 0, 1]); // Prop Num 1, Proto 1, SPI 0, 1 Transform
     buf[8..16].copy_from_slice(&[0, 0, 0, 8, 1, 0, 0, 12]); // Transform
 
-    let mut proposals = sa::Proposals::doit(&buf);
+    let mut proposals = sa::Proposals::parse(&buf);
     // Parse proposal 1 OK
     let _prop = proposals.next().unwrap().unwrap();
 
@@ -290,7 +290,7 @@ fn rfc7296_sec3_3_1_last_proposal_flag_with_trailing_bytes() {
     // Trailing unparsed garbage bytes
     buf.extend_from_slice(&[0xFF, 0xFF]);
 
-    let mut proposals = sa::Proposals::doit(&buf);
+    let mut proposals = sa::Proposals::parse(&buf);
     let _prop = proposals.next().unwrap().unwrap();
 
     let err = proposals.next().unwrap().expect_err("Trailing bytes after last proposal MUST return Error::Malformed");
@@ -306,7 +306,7 @@ fn rfc7296_sec3_3_2_invalid_transform_last_substructure_flag() {
     // Transform: Invalid Last Substruc = 1 (neither 0 nor 3)
     buf.extend_from_slice(&[1, 0, 0, 8, 1, 0, 0, 12]);
 
-    let mut proposals = sa::Proposals::doit(&buf);
+    let mut proposals = sa::Proposals::parse(&buf);
     let prop = proposals.next().unwrap().unwrap();
     let mut transforms = prop.transforms;
 
@@ -323,7 +323,7 @@ fn rfc7296_sec3_3_2_transform_count_mismatch_too_few() {
     // Only 1 transform provided with Last Substruc = 0
     buf.extend_from_slice(&[0, 0, 0, 8, 1, 0, 0, 12]);
 
-    let mut proposals = sa::Proposals::doit(&buf);
+    let mut proposals = sa::Proposals::parse(&buf);
     let prop = proposals.next().unwrap().unwrap();
     let mut transforms = prop.transforms;
 
@@ -342,7 +342,7 @@ fn rfc7296_sec3_3_2_transform_count_mismatch_too_many() {
     // Transform 2 with Last Substruc = 0
     buf.extend_from_slice(&[0, 0, 0, 8, 2, 0, 0, 2]);
 
-    let mut proposals = sa::Proposals::doit(&buf);
+    let mut proposals = sa::Proposals::parse(&buf);
     let prop = proposals.next().unwrap().unwrap();
     let mut transforms = prop.transforms;
 
@@ -439,7 +439,7 @@ fn rfc7296_sec3_3_5_tlv_attribute_parsing() {
     // Attribute: AF = 0, Type = 99 (0x00, 0x63), Length = 2 (0x00, 0x02), Value = [0xAA, 0xBB]
     buf.extend_from_slice(&[0x00, 0x63, 0x00, 0x02, 0xAA, 0xBB]);
 
-    let mut proposals = sa::Proposals::doit(&buf);
+    let mut proposals = sa::Proposals::parse(&buf);
     let prop = proposals.next().unwrap().unwrap();
     let mut transforms = prop.transforms;
     let t = transforms.next().unwrap().unwrap();

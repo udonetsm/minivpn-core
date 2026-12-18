@@ -135,7 +135,7 @@ impl Init {
     /// An error notification is `Peer`, or `InvalidKe` with the group the
     /// responder wants. A COOKIE is `Peer(COOKIE)`: ask `cookie` first.
     pub fn response(&self, msg: &[u8]) -> Result<Handshake, Error> {
-        let header = Header::doit(msg)?;
+        let header = Header::parse(msg)?;
         let payloads = self.payloads(msg)?;
         if header.spi_r == [0; 8] {
             // The responder SPI is never zero in a response
@@ -147,7 +147,7 @@ impl Init {
             let payload = payload?;
             match payload.kind {
                 notify::PAYLOAD => {
-                    let n = notify::Notify::doit(payload.data)?;
+                    let n = notify::Notify::parse(payload.data)?;
                     if n.kind == notify::COOKIE {
                         return Err(Error::Peer(n.kind));
                     }
@@ -160,8 +160,8 @@ impl Init {
                         &offers::ike(&[]),
                     )?);
                 }
-                ike_wire::ke::PAYLOAD if key.is_none() => key = Some(Ke::doit(payload.data)?),
-                nonce::PAYLOAD if nr.is_none() => nr = Some(nonce::doit(payload.data)?),
+                ike_wire::ke::PAYLOAD if key.is_none() => key = Some(Ke::parse(payload.data)?),
+                nonce::PAYLOAD if nr.is_none() => nr = Some(nonce::parse(payload.data)?),
                 _ => {}
             }
         }
@@ -183,7 +183,7 @@ impl Init {
     /// Checks the header of a response to our first message and returns its
     /// payloads, fully parsed (RFC 7296, sections 2.21.2 and 3.1).
     fn payloads<'a>(&self, msg: &'a [u8]) -> Result<Payloads<'a>, Error> {
-        let header = Header::doit(msg)?;
+        let header = Header::parse(msg)?;
         if header.spi_i != self.spi_i
             || header.exchange_type != IKE_SA_INIT
             || header.flags & FLAG_RESPONSE == 0
@@ -192,10 +192,172 @@ impl Init {
         {
             return Err(Error::BadHeader);
         }
-        let payloads = Payloads::doit(header.next_payload, &msg[ike_wire::HEADER_LEN..]);
+        let payloads = Payloads::parse(header.next_payload, &msg[ike_wire::HEADER_LEN..]);
         for payload in payloads.clone() {
             payload?;
         }
         Ok(payloads)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::random::Random;
+
+    struct TestRng {
+        counter: u8,
+    }
+
+    impl TestRng {
+        fn new() -> Self {
+            Self { counter: 1 }
+        }
+    }
+
+    impl Random for TestRng {
+        fn fill(&mut self, out: &mut [u8]) {
+            for b in out.iter_mut() {
+                *b = self.counter;
+                self.counter = self.counter.wrapping_add(1);
+            }
+        }
+    }
+
+    // RFC 3526, Section 3 & Section 8: 2048-bit MODP Group (Group 14) constants.
+    // Group 14 DH public key and shared secret length must be 256 octets,
+    // and private value length must be 40 octets.
+    #[test]
+    fn rfc3526_section_3_dh_constants_validation() {
+        assert_eq!(DH_LEN, 256);
+        assert_eq!(PRIVATE_LEN, 40);
+        assert_eq!(GROUP, 14);
+    }
+
+    // RFC 7296, Section 3.9: Nonce payload length requirements.
+    // Nonce length MUST be between 16 and 256 octets. NONCE_LEN is 32.
+    #[test]
+    fn rfc7296_section_3_9_nonce_len_constant() {
+        assert_eq!(NONCE_LEN, 32);
+        assert!(NONCE_LEN >= 16 && NONCE_LEN <= 256);
+    }
+
+    // RFC 7296, Section 3.1 & Section 2.6: Initiator SPI Generation.
+    // The Initiator SPI MUST NOT be zero (all 8 bytes zero).
+    #[test]
+    fn rfc7296_section_3_1_init_new_spi_not_zero() {
+        let mut rng = TestRng::new();
+        let init = Init::new(&mut rng);
+        assert_ne!(init.spi_i(), &[0u8; 8]);
+    }
+
+    // RFC 7296, Section 2.21.2 & Section 3.1: Header validation in response payloads parsing.
+    // Response payload header must fail if spi_i does not match initiator SPI.
+    #[test]
+    #[allow(unused_mut)]
+    fn rfc7296_section_3_1_payloads_header_spi_mismatch() {
+        let mut rng = TestRng::new();
+        let init = Init::new(&mut rng);
+        let header = ike_wire::Header {
+            spi_i: [0xff; 8], // Mismatched SPI
+            spi_r: [0x02; 8],
+            next_payload: 0,
+            exchange_type: IKE_SA_INIT,
+            flags: FLAG_RESPONSE,
+            message_id: 0,
+        };
+        let mut buf = [0u8; 32];
+        let b = ike_wire::Builder::new(&mut buf, &header);
+        let len = b.finish().expect("header built");
+        let res = init.payloads(&buf[..len]);
+        assert_eq!(res.err(), Some(Error::BadHeader));
+    }
+
+    // RFC 7296, Section 3.1: Header flags validation in response payloads parsing.
+    // Response payload header must fail if FLAG_RESPONSE (0x20) is absent.
+    #[test]
+    #[allow(unused_mut)]
+    fn rfc7296_section_3_1_payloads_header_missing_response_flag() {
+        let mut rng = TestRng::new();
+        let init = Init::new(&mut rng);
+        let header = ike_wire::Header {
+            spi_i: *init.spi_i(),
+            spi_r: [0x02; 8],
+            next_payload: 0,
+            exchange_type: IKE_SA_INIT,
+            flags: 0, // Missing FLAG_RESPONSE
+            message_id: 0,
+        };
+        let mut buf = [0u8; 32];
+        let b = ike_wire::Builder::new(&mut buf, &header);
+        let len = b.finish().expect("header built");
+        let res = init.payloads(&buf[..len]);
+        assert_eq!(res.err(), Some(Error::BadHeader));
+    }
+
+    // RFC 7296, Section 3.1: Header exchange type validation in response payloads parsing.
+    // Response payload header must fail if exchange type is not IKE_SA_INIT (34).
+    #[test]
+    #[allow(unused_mut)]
+    fn rfc7296_section_3_1_payloads_header_wrong_exchange_type() {
+        let mut rng = TestRng::new();
+        let init = Init::new(&mut rng);
+        let header = ike_wire::Header {
+            spi_i: *init.spi_i(),
+            spi_r: [0x02; 8],
+            next_payload: 0,
+            exchange_type: 35, // IKE_AUTH instead of IKE_SA_INIT
+            flags: FLAG_RESPONSE,
+            message_id: 0,
+        };
+        let mut buf = [0u8; 32];
+        let b = ike_wire::Builder::new(&mut buf, &header);
+        let len = b.finish().expect("header built");
+        let res = init.payloads(&buf[..len]);
+        assert_eq!(res.err(), Some(Error::BadHeader));
+    }
+
+    // RFC 7296, Section 3.1: Message ID validation in IKE_SA_INIT response.
+    // Message ID in IKE_SA_INIT MUST be 0. Non-zero Message ID returns BadHeader.
+    #[test]
+    #[allow(unused_mut)]
+    fn rfc7296_section_3_1_payloads_header_nonzero_message_id() {
+        let mut rng = TestRng::new();
+        let init = Init::new(&mut rng);
+        let header = ike_wire::Header {
+            spi_i: *init.spi_i(),
+            spi_r: [0x02; 8],
+            next_payload: 0,
+            exchange_type: IKE_SA_INIT,
+            flags: FLAG_RESPONSE,
+            message_id: 1, // Invalid non-zero message ID
+        };
+        let mut buf = [0u8; 32];
+        let b = ike_wire::Builder::new(&mut buf, &header);
+        let len = b.finish().expect("header built");
+        let res = init.payloads(&buf[..len]);
+        assert_eq!(res.err(), Some(Error::BadHeader));
+    }
+
+    // RFC 7296, Section 3.1: Zero Responder SPI validation in response.
+    // Responder SPI in response MUST NOT be zero [0; 8].
+    #[test]
+    #[allow(unused_mut)]
+    fn rfc7296_section_3_1_response_zero_responder_spi() {
+        let mut rng = TestRng::new();
+        let init = Init::new(&mut rng);
+        let header = ike_wire::Header {
+            spi_i: *init.spi_i(),
+            spi_r: [0; 8], // Zero responder SPI is forbidden in responses
+            next_payload: 0,
+            exchange_type: IKE_SA_INIT,
+            flags: FLAG_RESPONSE,
+            message_id: 0,
+        };
+        let mut buf = [0u8; 32];
+        let b = ike_wire::Builder::new(&mut buf, &header);
+        let len = b.finish().expect("header built");
+        let res = init.response(&buf[..len]);
+        assert_eq!(res.err(), Some(Error::BadHeader));
     }
 }

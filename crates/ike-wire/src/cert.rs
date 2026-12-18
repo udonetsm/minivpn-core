@@ -32,7 +32,7 @@ pub struct Cert<'a> {
 impl<'a> Cert<'a> {
     /// Parses a body without the generic header (RFC 7296, section 3.6).
     /// Empty Certificate Data is `Malformed`.
-    pub fn doit(body: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(body: &'a [u8]) -> Result<Self, Error> {
         match body {
             [encoding, data @ ..] if !data.is_empty() => Ok(Cert {
                 encoding: *encoding,
@@ -64,7 +64,7 @@ pub struct CertRequest<'a> {
 
 impl<'a> CertRequest<'a> {
     /// Parses a body without the generic header (RFC 7296, section 3.7).
-    pub fn doit(body: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(body: &'a [u8]) -> Result<Self, Error> {
         let [encoding, authorities @ ..] = body else {
             return Err(Error::Malformed);
         };

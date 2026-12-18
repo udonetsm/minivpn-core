@@ -40,7 +40,7 @@ pub fn response<'a>(
     spi_len: usize,
     offers: &[Offer],
 ) -> Result<Chosen<'a>, Error> {
-    let mut proposals = Proposals::doit(body);
+    let mut proposals = Proposals::parse(body);
     let proposal = proposals.next().ok_or(Error::NotOne)??;
     if proposals.next().is_some() {
         return Err(Error::NotOne);

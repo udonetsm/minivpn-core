@@ -3,7 +3,7 @@
 //! No cryptography: decryption, integrity check and padding belong to the
 //! caller.
 //!
-//! `Sk::doit(msg, iv_len, icv_len)`
+//! `Sk::parse(msg, iv_len, icv_len)`
 //! - takes: one whole IKE message; IV and checksum sizes of the negotiated
 //!   algorithms.
 //! - gives: the first inner payload type and the ranges of IV, ciphertext and
@@ -35,12 +35,12 @@ pub struct Sk {
 impl Sk {
     /// Locates the parts of `SK` in `msg` (RFC 7296, section 3.14). Block
     /// alignment of the ciphertext depends on the cipher and is not checked.
-    pub fn doit(msg: &[u8], iv_len: usize, icv_len: usize) -> Result<Sk, Error> {
-        let header = Header::doit(msg)?;
+    pub fn parse(msg: &[u8], iv_len: usize, icv_len: usize) -> Result<Sk, Error> {
+        let header = Header::parse(msg)?;
         let mut found = None;
         // The whole chain is drained; it rejects octets after `SK`, so `SK`
         // ends the message (sections 2.21.2 and 3.14).
-        for payload in Payloads::doit(header.next_payload, &msg[HEADER_LEN..]) {
+        for payload in Payloads::parse(header.next_payload, &msg[HEADER_LEN..]) {
             let payload = payload?;
             if payload.kind == SK {
                 found = Some((payload.next, payload.data.len()));
@@ -73,5 +73,53 @@ impl Sk {
             data: data..icv,
             icv: icv..icv + icv_len,
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // RFC 7296, Section 3.14: Unit tests for internal Sk::at helper in ike-wire/src/sk.rs
+
+    #[test]
+    fn rfc7296_sec3_14_private_sk_at_range_calculation_typical() {
+        // RFC 7296, Section 3.14: Calculate ranges for CBC mode (iv_len = 16, data_len = 32, icv_len = 12)
+        let sk = Sk::at(33, 32, 16, 32, 12);
+        assert_eq!(sk.first, 33);
+        assert_eq!(sk.iv, 32..48);
+        assert_eq!(sk.data, 48..80);
+        assert_eq!(sk.icv, 80..92);
+    }
+
+    #[test]
+    fn rfc7296_sec3_14_private_sk_at_range_calculation_gcm() {
+        // RFC 5282, Section 3: Calculate ranges for AEAD/GCM mode (iv_len = 8, data_len = 20, icv_len = 16)
+        let sk = Sk::at(34, 32, 8, 20, 16);
+        assert_eq!(sk.first, 34);
+        assert_eq!(sk.iv, 32..40);
+        assert_eq!(sk.data, 40..60);
+        assert_eq!(sk.icv, 60..76);
+    }
+
+    #[test]
+    fn rfc7296_sec3_14_private_sk_at_zero_start_offset() {
+        // RFC 7296, Section 3.14: Sk::at starting at offset 0
+        let sk = Sk::at(0, 0, 16, 16, 12);
+        assert_eq!(sk.first, 0);
+        assert_eq!(sk.iv, 0..16);
+        assert_eq!(sk.data, 16..32);
+        assert_eq!(sk.icv, 32..44);
+    }
+
+    #[test]
+    fn rfc7296_sec3_14_private_sk_at_large_offsets() {
+        // RFC 7296, Section 3.14: Sk::at with large payload offsets
+        let sk = Sk::at(40, 1000, 16, 256, 16);
+        assert_eq!(sk.first, 40);
+        assert_eq!(sk.iv, 1000..1016);
+        assert_eq!(sk.data, 1016..1272);
+        assert_eq!(sk.icv, 1272..1288);
     }
 }

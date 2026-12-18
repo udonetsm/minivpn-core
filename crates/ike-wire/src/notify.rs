@@ -45,7 +45,7 @@ pub struct Notify<'a> {
 
 impl<'a> Notify<'a> {
     /// Parses a body without the generic header (RFC 7296, section 3.10).
-    pub fn doit(body: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(body: &'a [u8]) -> Result<Self, Error> {
         if body.len() < FIXED_LEN {
             return Err(Error::Malformed);
         }
@@ -82,5 +82,31 @@ impl<'a> Notify<'a> {
         out[FIXED_LEN..data_at].copy_from_slice(self.spi);
         out[data_at..].copy_from_slice(self.data);
         Ok(len)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // RFC 7296, Section 3.10 & 3.10.1: Unit tests for private constants and internal behaviors in notify.rs
+
+    #[test]
+    fn rfc7296_sec3_10_1_private_first_status_constant() {
+        // RFC 7296, Section 3.10.1: "Notify Message Types in the range 16384 to 65535 are Status Types"
+        // FIRST_STATUS defines the lower bound for status types vs error types.
+        assert_eq!(FIRST_STATUS, 16384);
+    }
+
+    #[test]
+    fn rfc7296_sec3_10_private_fixed_len_constant() {
+        // RFC 7296, Section 3.10: Fixed Notify header consists of Protocol ID (1), SPI Size (1), and Notify Message Type (2) = 4 octets
+        assert_eq!(FIXED_LEN, 4);
+    }
+
+    #[test]
+    fn rfc7296_sec3_10_private_payload_constant() {
+        // RFC 7296, Section 3.2: Notify payload type constant is 41
+        assert_eq!(PAYLOAD, 41);
     }
 }

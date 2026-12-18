@@ -31,7 +31,9 @@ pub fn skeyseed(
     shared: &[u8],
     out: &mut [u8],
 ) -> Result<usize, Error> {
-    if ni.len() > NONCE_MAX || nr.len() > NONCE_MAX {
+    if ni.len() < 16 || ni.len() > NONCE_MAX
+        || nr.len() < 16 || nr.len() > NONCE_MAX
+    {
         return Err(Error::Nonce);
     }
     // The PRF key has to be contiguous.
@@ -39,14 +41,14 @@ pub fn skeyseed(
     let end = ni.len() + nr.len();
     key[..ni.len()].copy_from_slice(ni);
     key[ni.len()..end].copy_from_slice(nr);
-    prf.doit(&key[..end], &[shared], out)
+    prf.evaluate(&key[..end], &[shared], out)
 }
 
 /// SKEYSEED = prf(SK_d (old), g^ir (new) | Ni | Nr) of an IKE SA rekey
 /// (RFC 7296, section 2.18). Writes into `out` and returns the size.
 ///
 /// `old_prf` is the PRF of the old IKE SA; the keys are then derived with
-/// `IkeKeys::doit` and the PRF of the new one.
+/// `IkeKeys::derive` and the PRF of the new one.
 pub fn skeyseed_rekey(
     old_prf: Prf,
     old_sk_d: &[u8],
@@ -55,7 +57,15 @@ pub fn skeyseed_rekey(
     nr: &[u8],
     out: &mut [u8],
 ) -> Result<usize, Error> {
-    old_prf.doit(old_sk_d, &[shared, ni, nr], out)
+    if old_sk_d.len() != old_prf.out_len() {
+        return Err(Error::KeyLength);
+    }
+    if ni.len() < 16 || ni.len() > NONCE_MAX
+        || nr.len() < 16 || nr.len() > NONCE_MAX
+    {
+        return Err(Error::Nonce);
+    }
+    old_prf.evaluate(old_sk_d, &[shared, ni, nr], out)
 }
 
 /// The seven secrets of an IKE SA, borrowed from the caller's buffer
@@ -73,7 +83,7 @@ pub struct IkeKeys<'a> {
 }
 
 impl<'a> IkeKeys<'a> {
-    /// Octets `doit` needs in `out` (RFC 7296, section 2.14).
+    /// Octets `derive` needs in `out` (RFC 7296, section 2.14).
     pub const fn size(prf: Prf, lens: KeyLens) -> usize {
         let sides = lens.integ.saturating_add(lens.encr).saturating_mul(2);
         sides.saturating_add(3 * prf.out_len())
@@ -81,13 +91,21 @@ impl<'a> IkeKeys<'a> {
 
     /// prf+(SKEYSEED, Ni | Nr | SPIi | SPIr), cut in the order of
     /// RFC 7296, section 2.14. `prf` and `lens` belong to the new IKE SA.
-    pub fn doit(
+    pub fn derive(
         prf: Prf,
         skeyseed: &[u8],
         exchange: Exchange,
         lens: KeyLens,
         out: &'a mut [u8],
-    ) -> Result<Self, Error> {
+     ) -> Result<Self, Error> {
+        if skeyseed.len() != prf.out_len() {
+            return Err(Error::KeyLength);
+        }
+        if exchange.ni.len() < 16 || exchange.ni.len() > NONCE_MAX
+            || exchange.nr.len() < 16 || exchange.nr.len() > NONCE_MAX
+        {
+            return Err(Error::Nonce);
+        }
         let out = out
             .get_mut(..Self::size(prf, lens))
             .ok_or(Error::BufferTooSmall)?;
@@ -109,5 +127,46 @@ impl<'a> IkeKeys<'a> {
             sk_pi,
             sk_pr,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc7296_sec3_9_private_nonce_max_is_256() {
+        // RFC 7296, Section 3.9: The private nonce maximum MUST be 256 octets.
+        assert_eq!(NONCE_MAX, 256);
+    }
+
+    #[test]
+    fn rfc7296_sec2_13_private_ike_keys_size_aead() {
+        // RFC 7296, Section 2.13: AEAD key material has no integrity key.
+        let prf = Prf::HmacSha256;
+        let lens = KeyLens {
+            encr: 20,
+            integ: 0,
+        };
+
+        assert_eq!(
+            IkeKeys::size(prf, lens),
+            32 + 20 + 20 + 32 + 32
+        );
+    }
+
+    #[test]
+    fn rfc7296_sec2_13_private_ike_keys_size_prefers_prf_output_for_sk_keys() {
+        // RFC 7296, Section 2.13: SK_d, SK_pi, and SK_pr use the PRF preferred length.
+        let prf = Prf::HmacSha1;
+        let lens = KeyLens {
+            encr: 16,
+            integ: 16,
+        };
+
+        assert_eq!(
+            IkeKeys::size(prf, lens),
+            20 + 16 + 16 + 16 + 16 + 20 + 20
+        );
     }
 }

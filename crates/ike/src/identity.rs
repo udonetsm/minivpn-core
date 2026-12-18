@@ -18,7 +18,7 @@ pub enum Identity<'a> {
 impl<'a> Identity<'a> {
     /// Sorts the identity text: dotted decimal IPv4, else RFC 822 if it has
     /// an `@`, else FQDN (RFC 7296, section 3.5).
-    pub fn doit(text: &'a [u8]) -> Self {
+    pub fn parse(text: &'a [u8]) -> Self {
         if let Some(address) = dotted(text) {
             Identity::Ipv4(address)
         } else if text.contains(&b'@') {

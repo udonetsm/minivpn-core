@@ -138,17 +138,17 @@ impl Handshake {
         };
         let kind = self.next_kind(false);
         protect::seal(&self.sa, kind, rng, out, |chain| {
-            chain.doit(id::PAYLOAD_I, &self.my_id[..self.my_id_len])?;
+            chain.append(id::PAYLOAD_I, &self.my_id[..self.my_id_len])?;
             if let Some(n) = auth_len {
-                chain.doit(wire_auth::PAYLOAD, &auth_body[..n])?;
+                chain.append(wire_auth::PAYLOAD, &auth_body[..n])?;
             }
-            chain.doit(cp::PAYLOAD, &cp_body[..cp_len])?;
+            chain.append(cp::PAYLOAD, &cp_body[..cp_len])?;
             if login.mobike {
                 emit::notify(chain, notify::MOBIKE_SUPPORTED, &[])?;
             }
             emit::sa(chain, &offers::esp(&self.spi_in, false))?;
-            chain.doit(wire_ts::PAYLOAD_I, &ts_body[..ts_len])?;
-            chain.doit(wire_ts::PAYLOAD_R, &ts_body[..ts_len])?;
+            chain.append(wire_ts::PAYLOAD_I, &ts_body[..ts_len])?;
+            chain.append(wire_ts::PAYLOAD_R, &ts_body[..ts_len])?;
             Ok(())
         })
     }
@@ -163,10 +163,10 @@ impl Handshake {
         out: &mut [u8],
     ) -> Result<usize, Error> {
         // A body that does not parse as EAP is a bug of the caller.
-        Eap::doit(message)?;
+        Eap::parse(message)?;
         let kind = self.next_kind(false);
         protect::seal(&self.sa, kind, rng, out, |chain| {
-            Ok(chain.doit(eap::PAYLOAD, message)?)
+            Ok(chain.append(eap::PAYLOAD, message)?)
         })
     }
 
@@ -183,7 +183,7 @@ impl Handshake {
         let n = self.auth_body(msk, real_message1, &mut auth_body)?;
         let kind = self.next_kind(false);
         protect::seal(&self.sa, kind, rng, out, |chain| {
-            Ok(chain.doit(wire_auth::PAYLOAD, &auth_body[..n])?)
+            Ok(chain.append(wire_auth::PAYLOAD, &auth_body[..n])?)
         })
     }
 
@@ -222,7 +222,7 @@ impl Handshake {
             return Err(Error::Incomplete);
         }
         let prf = self.sa.suite.prf;
-        Ok(prf.doit(self.sa.sk_p(false), &[&self.idr[..self.idr_len]], out)?)
+        Ok(prf.evaluate(self.sa.sk_p(false), &[&self.idr[..self.idr_len]], out)?)
     }
 
     /// Checks the last response, the one with the server AUTH, and ends the
@@ -355,10 +355,10 @@ impl<'a> Reply<'a> {
     }
 
     /// The AUTH payload, if there is one (RFC 7296, section 3.8). Its
-    /// `data` of a signature method goes to `cert_auth::Signature::doit`.
+    /// `data` of a signature method goes to `cert_auth::Signature::parse`.
     pub fn auth(&self) -> Result<Option<Auth<'a>>, Error> {
         match self.find(wire_auth::PAYLOAD) {
-            Some(body) => Ok(Some(Auth::doit(body)?)),
+            Some(body) => Ok(Some(Auth::parse(body)?)),
             None => Ok(None),
         }
     }
@@ -367,7 +367,7 @@ impl<'a> Reply<'a> {
     /// section 3.16).
     pub fn eap(&self) -> Result<Option<Eap<'a>>, Error> {
         match self.find(eap::PAYLOAD) {
-            Some(body) => Ok(Some(Eap::doit(body)?)),
+            Some(body) => Ok(Some(Eap::parse(body)?)),
             None => Ok(None),
         }
     }
@@ -379,7 +379,7 @@ impl<'a> Reply<'a> {
             .payloads()
             .flatten()
             .filter(|p| p.kind == cert::PAYLOAD)
-            .filter_map(|p| Cert::doit(p.data).ok())
+            .filter_map(|p| Cert::parse(p.data).ok())
             .filter(|c| c.encoding == cert::X509_SIGNATURE)
             .map(|c| c.data)
     }
@@ -402,10 +402,10 @@ fn auth_value(
     out: &mut [u8; PRF_MAX_LEN],
 ) -> Result<usize, Error> {
     let mut key = [0u8; PRF_MAX_LEN];
-    let key_len = prf.doit(secret, &[KEY_PAD], &mut key)?;
+    let key_len = prf.evaluate(secret, &[KEY_PAD], &mut key)?;
     let mut id_mac = [0u8; PRF_MAX_LEN];
-    let id_len = prf.doit(maced.0, &[maced.1], &mut id_mac)?;
-    let n = prf.doit(
+    let id_len = prf.evaluate(maced.0, &[maced.1], &mut id_mac)?;
+    let n = prf.evaluate(
         &key[..key_len],
         &[signed.0, signed.1, &id_mac[..id_len]],
         out,
@@ -417,4 +417,133 @@ fn auth_value(
 /// Comparison without an early exit (RFC 7296, section 2.15).
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::select;
+    use crate::Suite;
+
+    // RFC 7296, Section 3.9: Nonce Payload maximum length.
+    // NR_MAX maximum length constant MUST be 256 octets.
+    #[test]
+    fn rfc7296_section_3_9_auth_nr_max_constant() {
+        assert_eq!(NR_MAX, 256);
+    }
+
+    // RFC 7296, Section 3.5: Identification Payload maximum length.
+    // ID_MAX payload body buffer limit MUST be 512 octets.
+    #[test]
+    fn rfc7296_section_3_5_auth_id_max_constant() {
+        assert_eq!(ID_MAX, 512);
+    }
+
+    // RFC 7296, Section 2.15: Authentication of the IKE SA shared secret key pad.
+    // KEY_PAD prefix string MUST be ASCII "Key Pad for IKEv2".
+    #[test]
+    fn rfc7296_section_2_15_auth_key_pad_constant() {
+        assert_eq!(KEY_PAD, b"Key Pad for IKEv2");
+    }
+
+    // RFC 7296, Section 2.15: Constant-time byte comparison for MAC values.
+    // constant_time_eq returns true when input slices have identical contents.
+    #[test]
+    fn rfc7296_section_2_15_constant_time_eq_matching_buffers() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"x", b"x"));
+        assert!(constant_time_eq(
+            b"secret_mac_key_bytes_12345",
+            b"secret_mac_key_bytes_12345"
+        ));
+    }
+
+    // RFC 7296, Section 2.15: Constant-time comparison length validation.
+    // constant_time_eq returns false when buffer lengths do not match.
+    #[test]
+    fn rfc7296_section_2_15_constant_time_eq_length_mismatch() {
+        assert!(!constant_time_eq(b"abc", b"abcd"));
+        assert!(!constant_time_eq(b"abcd", b"abc"));
+        assert!(!constant_time_eq(b"", b"a"));
+    }
+
+    // RFC 7296, Section 2.15: Constant-time comparison byte mismatch.
+    // constant_time_eq returns false when bytes differ at any index position.
+    #[test]
+    fn rfc7296_section_2_15_constant_time_eq_content_mismatch() {
+        assert!(!constant_time_eq(b"zbc", b"abc"));
+        assert!(!constant_time_eq(b"azc", b"abc"));
+        assert!(!constant_time_eq(b"abz", b"abc"));
+    }
+
+    // RFC 7296, Section 2.15: Authentication payload hash calculation.
+    // auth_value computes AUTH MAC using PRF and padded secret.
+    #[test]
+    fn rfc7296_section_2_15_auth_value_calculation_success() {
+        let prf = Prf::HmacSha256;
+        let secret = b"shared_secret_key_123";
+        let signed = (b"real_message1_payloads".as_slice(), b"nonce_r_octets".as_slice());
+        let maced = (b"sk_p_initiator_key_32_bytes_1234".as_slice(), b"idi_payload_bytes".as_slice());
+        let mut out = [0u8; PRF_MAX_LEN];
+
+        let len = auth_value(prf, secret, signed, maced, &mut out)
+            .expect("auth_value calculated successfully");
+        assert_eq!(len, 32);
+        assert_ne!(&out[..len], &[0u8; 32]);
+    }
+
+    // RFC 7296, Section 2.2 & Section 2.15: Message ID calculation for request exchange.
+    // next_kind allocates incrementing request Message ID and returns Kind with IKE_AUTH exchange type.
+    #[test]
+    fn rfc7296_section_2_2_handshake_next_kind_assignment() {
+        let chosen = select::Chosen {
+            num: 1,
+            spi: &[],
+            encr: 12,
+            key_bits: Some(128),
+            integ: Some(12),
+            prf: Some(5),
+            dh: Some(14),
+            esn: None,
+        };
+        let suite = Suite::from_chosen(&chosen).unwrap();
+        let sa = IkeSa::initial(suite, &[0u8; 32], (&[1u8; 32], &[2u8; 32]), ([1u8; 8], [2u8; 8])).unwrap();
+        let mut handshake = Handshake::new(sa, [1u8; NONCE_LEN], &[2u8; 32]).unwrap();
+
+        let kind1 = handshake.next_kind(false);
+        assert_eq!(kind1.exchange, IKE_AUTH);
+        assert!(!kind1.response);
+        assert_eq!(kind1.message_id, 1);
+
+        let kind2 = handshake.next_kind(false);
+        assert_eq!(kind2.message_id, 2);
+    }
+
+    // RFC 7296, Section 2.15 & Section 3.8: Initiator AUTH payload generation.
+    // auth_body formats SHARED_KEY_MIC authentication method (2) and MAC data.
+    #[test]
+    fn rfc7296_section_2_15_handshake_auth_body_formatting() {
+        let chosen = select::Chosen {
+            num: 1,
+            spi: &[],
+            encr: 12,
+            key_bits: Some(128),
+            integ: Some(12),
+            prf: Some(5),
+            dh: Some(14),
+            esn: None,
+        };
+        let suite = Suite::from_chosen(&chosen).unwrap();
+        let sa = IkeSa::initial(suite, &[0u8; 32], (&[1u8; 32], &[2u8; 32]), ([1u8; 8], [2u8; 8])).unwrap();
+        let mut handshake = Handshake::new(sa, [1u8; NONCE_LEN], &[2u8; 32]).unwrap();
+        handshake.my_id[..4].copy_from_slice(&[1, 0, 0, 0]);
+        handshake.my_id_len = 8;
+
+        let mut out = [0u8; 64];
+        let len = handshake.auth_body(b"test_secret", b"message1", &mut out)
+            .expect("auth body formatted successfully");
+        assert!(len >= 36);
+        assert_eq!(out[0], wire_auth::SHARED_KEY_MIC);
+    }
 }

@@ -41,7 +41,7 @@ pub struct Cp<'a> {
 
 impl<'a> Cp<'a> {
     /// Parses a body without the generic header (RFC 7296, section 3.15).
-    pub fn doit(body: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(body: &'a [u8]) -> Result<Self, Error> {
         if body.len() < FIXED_LEN {
             return Err(Error::Malformed);
         }
@@ -118,4 +118,35 @@ pub fn write(kind: u8, attributes: &[Attribute], out: &mut [u8]) -> Result<usize
         at = end;
     }
     Ok(len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc7296_sec3_15_fixed_len_constant() {
+        // RFC 7296, Section 3.15: Fixed CP header (1 byte CFG Type + 3 bytes RESERVED) is 4 octets
+        assert_eq!(FIXED_LEN, 4);
+    }
+
+    #[test]
+    fn rfc7296_sec3_15_1_attr_head_len_constant() {
+        // RFC 7296, Section 3.15.1: Attribute header (2 bytes Type + 2 bytes Length) is 4 octets
+        assert_eq!(ATTR_HEAD_LEN, 4);
+    }
+
+    #[test]
+    fn rfc7296_sec3_15_1_type_mask_constant() {
+        // RFC 7296, Section 3.15.1: Bit 0 is Reserved (R bit); 15 bits Attribute Type mask is 0x7FFF
+        assert_eq!(TYPE_MASK, 0x7fff);
+    }
+
+    #[test]
+    fn rfc7296_sec3_15_1_type_mask_reserved_bit_clearing() {
+        // RFC 7296, Section 3.15.1: Bitwise AND with TYPE_MASK MUST strip the Reserved (0x8000) bit
+        assert_eq!(0x8001u16 & TYPE_MASK, 1);
+        assert_eq!(0x7FFFu16 & TYPE_MASK, 0x7FFF);
+        assert_eq!(0xFFFFu16 & TYPE_MASK, 0x7FFF);
+    }
 }

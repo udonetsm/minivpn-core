@@ -78,3 +78,90 @@ impl Window {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // RFC 7296, Section 2.1: Message Exchange and Retransmissions.
+    // Request enum MUST implement Debug, Clone, Copy, PartialEq, and Eq traits.
+    #[test]
+    fn rfc7296_section_2_1_request_enum_traits() {
+        let req1 = Request::Fresh;
+        let req2 = req1; // Copy
+        let req3 = req1.clone(); // Clone
+        assert_eq!(req1, req2);
+        assert_eq!(req1, req3);
+        assert_ne!(Request::Fresh, Request::Retransmission);
+    }
+
+    // RFC 7296, Section 2.2: Message ID Sequence Numbers.
+    // Window struct MUST initialize with starting ID and implement Debug, Clone, Copy, PartialEq, Eq.
+    #[test]
+    fn rfc7296_section_2_2_window_new_and_traits() {
+        let win1 = Window::new(0);
+        let win2 = win1; // Copy
+        let win3 = win1.clone(); // Clone
+        assert_eq!(win1, win2);
+        assert_eq!(win1, win3);
+        assert_eq!(win1.peek_next(), 0);
+        assert_eq!(win1.ack_floor(), 0);
+    }
+
+    // RFC 7296, Section 2.2: Message ID Sequence Numbers.
+    // next_request MUST return current ID and increment next Message ID sequentially.
+    #[test]
+    fn rfc7296_section_2_2_window_next_request_sequence() {
+        let mut win = Window::new(1);
+        assert_eq!(win.peek_next(), 1);
+        assert!(!win.awaits(1));
+
+        let id0 = win.next_request();
+        assert_eq!(id0, 1);
+        assert_eq!(win.peek_next(), 2);
+        assert!(win.awaits(1));
+        assert!(!win.awaits(2));
+
+        let id1 = win.next_request();
+        assert_eq!(id1, 2);
+        assert_eq!(win.peek_next(), 3);
+        assert!(win.awaits(1));
+        assert!(win.awaits(2));
+    }
+
+    // RFC 7296, Section 2.2: Message ID Sequence Numbers.
+    // acked MUST update ack_floor and clear awaiting state for completed requests.
+    #[test]
+    fn rfc7296_section_2_2_window_acked_and_floor() {
+        let mut win = Window::new(0);
+        let id0 = win.next_request();
+        let id1 = win.next_request();
+
+        assert_eq!(id0, 0);
+        assert_eq!(id1, 1);
+        assert!(win.awaits(0));
+        assert!(win.awaits(1));
+        assert_eq!(win.ack_floor(), 0);
+
+        win.acked(0);
+        assert_eq!(win.ack_floor(), 1);
+        assert!(!win.awaits(0));
+        assert!(win.awaits(1));
+
+        win.acked(1);
+        assert_eq!(win.ack_floor(), 2);
+        assert!(!win.awaits(1));
+    }
+
+    // RFC 7296, Section 2.1: Message Exchange and Retransmission Detection.
+    // request MUST return Fresh for new IDs and Retransmission for previously seen IDs.
+    #[test]
+    fn rfc7296_section_2_1_window_request_classification() {
+        let mut win = Window::new(0);
+        assert_eq!(win.request(0), Request::Fresh);
+        assert_eq!(win.request(0), Request::Retransmission);
+        assert_eq!(win.request(1), Request::Fresh);
+        assert_eq!(win.request(0), Request::Retransmission);
+        assert_eq!(win.request(1), Request::Retransmission);
+    }
+}

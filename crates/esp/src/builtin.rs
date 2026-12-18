@@ -107,3 +107,82 @@ impl Inbound<Builtin> {
         Self::new(spi, false, transform)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // RFC 4106, section 8.3: IANA Transform ID 20 corresponds to ENCR_AES_GCM with 16 octet ICV.
+    #[test]
+    fn rfc4106_8_3_unit_encr_aes_gcm_16_constant() {
+        assert_eq!(ENCR_AES_GCM_16, 20);
+    }
+
+    // RFC 7296, section 3.3: IANA Transform ID 0 corresponds to AUTH_NONE.
+    #[test]
+    fn rfc7296_3_3_unit_auth_none_constant() {
+        assert_eq!(AUTH_NONE, 0);
+    }
+
+    // RFC 3602, section 5.3: IANA Transform ID 12 corresponds to ENCR_AES_CBC.
+    #[test]
+    #[cfg(feature = "aes-cbc")]
+    fn rfc3602_5_3_unit_encr_aes_cbc_constant() {
+        assert_eq!(ENCR_AES_CBC, 12);
+    }
+
+    // RFC 4106, section 8.1: Keying material length for AES-128-GCM is 20 octets (16 key + 4 salt).
+    #[test]
+    fn rfc4106_8_1_unit_keymat_len_constant() {
+        assert_eq!(KEYMAT_LEN, 20);
+    }
+
+    // RFC 7296, section 3.3.2: Unsupported transform IDs return Error::Unsupported.
+    #[test]
+    fn rfc7296_3_3_2_unit_builtin_new_unsupported_encr_error() {
+        assert_eq!(
+            Builtin::new(999, 128, AUTH_NONE, &[0; 20]).err(),
+            Some(Error::Unsupported)
+        );
+    }
+
+    // RFC 4106, section 8.3: AES-GCM requires AUTH_NONE (0) as integrity transform ID.
+    #[test]
+    fn rfc4106_8_3_unit_builtin_new_gcm_invalid_auth_error() {
+        assert_eq!(
+            Builtin::new(ENCR_AES_GCM_16, 128, 2, &[0; 20]).err(),
+            Some(Error::Unsupported)
+        );
+    }
+
+    // RFC 4106, section 8.1: AES-128-GCM transform properties: iv_len = 8, icv_len = 16, block_len = 1.
+    #[test]
+    fn rfc4106_8_1_unit_builtin_aes128gcm_lengths() {
+        let b = Builtin::new(ENCR_AES_GCM_16, 128, AUTH_NONE, &[0; 20]).unwrap();
+        assert_eq!(b.iv_len(), 8);
+        assert_eq!(b.icv_len(), 16);
+        assert_eq!(b.block_len(), 1);
+    }
+
+    // RFC 4106, section 8.1: Helper constructors Outbound::aes128gcm and Inbound::aes128gcm create valid SAs.
+    #[test]
+    fn rfc4106_8_1_unit_outbound_inbound_aes128gcm_constructors() {
+        let keymat = [0x42; 20];
+        assert!(Outbound::<Builtin>::aes128gcm(0x1122_3344, &keymat).is_ok());
+        assert!(Inbound::<Builtin>::aes128gcm(0x1122_3344, &keymat).is_ok());
+    }
+
+    // RFC 4303, section 2.1: Reserved SPI zero is rejected by aes128gcm constructors.
+    #[test]
+    fn rfc4106_8_1_unit_outbound_aes128gcm_reserved_spi_zero_error() {
+        let keymat = [0x42; 20];
+        assert_eq!(
+            Outbound::<Builtin>::aes128gcm(0, &keymat).err(),
+            Some(Error::Spi)
+        );
+        assert_eq!(
+            Inbound::<Builtin>::aes128gcm(0, &keymat).err(),
+            Some(Error::Spi)
+        );
+    }
+}

@@ -60,7 +60,7 @@ pub struct BasicConstraints {
 impl<'a> Cert<'a> {
     /// Parses one DER certificate (RFC 5280, section 4.1). Trailing octets
     /// are `Malformed`.
-    pub fn doit(der: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(der: &'a [u8]) -> Result<Self, Error> {
         let (cert, rest) = der::take(der)?;
         if cert.tag != der::SEQUENCE || !rest.is_empty() {
             return Err(Error::Malformed);
@@ -327,4 +327,708 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    extern crate std;
+    use std::vec::Vec;
+
+    fn enc_tlv(tag: u8, val: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.push(tag);
+        if val.len() < 128 {
+            out.push(val.len() as u8);
+        } else if val.len() <= 255 {
+            out.push(0x81);
+            out.push(val.len() as u8);
+        } else {
+            out.push(0x82);
+            out.push((val.len() >> 8) as u8);
+            out.push((val.len() & 0xff) as u8);
+        }
+        out.extend_from_slice(val);
+        out
+    }
+
+    fn make_cert_der(
+        v3: bool,
+        sig_alg_tbs: &[u8],
+        sig_alg_outer: &[u8],
+        not_before: &[u8],
+        not_after: &[u8],
+        extensions: &[u8],
+        sig_bits: &[u8],
+    ) -> Vec<u8> {
+        let sig_alg_tbs_tlv = enc_tlv(0x30, &enc_tlv(0x06, sig_alg_tbs));
+        let sig_alg_outer_tlv = enc_tlv(0x30, &enc_tlv(0x06, sig_alg_outer));
+        let serial = enc_tlv(0x02, &[0x01]);
+        let issuer = enc_tlv(0x30, &enc_tlv(0x31, &enc_tlv(0x30, &[&[0x06, 0x03, 0x55, 0x04, 0x03], enc_tlv(0x0c, b"Issuer").as_slice()].concat())));
+        let subject = enc_tlv(0x30, &enc_tlv(0x31, &enc_tlv(0x30, &[&[0x06, 0x03, 0x55, 0x04, 0x03], enc_tlv(0x0c, b"Subject").as_slice()].concat())));
+        let validity = enc_tlv(0x30, &[enc_tlv(0x17, not_before), enc_tlv(0x17, not_after)].concat());
+        let spki = enc_tlv(0x30, &[sig_alg_tbs_tlv.clone(), enc_tlv(0x03, &[0x00, 0x01, 0x02])].concat());
+
+        let mut tbs_parts = Vec::new();
+        if v3 {
+            tbs_parts.extend_from_slice(&enc_tlv(0xa0, &enc_tlv(0x02, &[0x02])));
+        }
+        tbs_parts.extend_from_slice(&serial);
+        tbs_parts.extend_from_slice(&sig_alg_tbs_tlv);
+        tbs_parts.extend_from_slice(&issuer);
+        tbs_parts.extend_from_slice(&validity);
+        tbs_parts.extend_from_slice(&subject);
+        tbs_parts.extend_from_slice(&spki);
+
+        if !extensions.is_empty() {
+            tbs_parts.extend_from_slice(&enc_tlv(0xa3, &enc_tlv(0x30, extensions)));
+        }
+
+        let tbs = enc_tlv(0x30, &tbs_parts);
+        let sig = enc_tlv(0x03, sig_bits);
+        enc_tlv(0x30, &[tbs, sig_alg_outer_tlv, sig].concat())
+    }
+
+    #[test]
+    fn rfc5280_sec4_2_1_constants_check() {
+        // RFC 5280, Section 4.2.1: Verify standard extension OID values and KeyUsage bit
+        assert_eq!(SUBJECT_KEY_ID, &[0x55, 0x1d, 0x0e]);
+        assert_eq!(KEY_USAGE, &[0x55, 0x1d, 0x0f]);
+        assert_eq!(SUBJECT_ALT_NAME, &[0x55, 0x1d, 0x11]);
+        assert_eq!(BASIC_CONSTRAINTS, &[0x55, 0x1d, 0x13]);
+        assert_eq!(AUTHORITY_KEY_ID, &[0x55, 0x1d, 0x23]);
+        assert_eq!(EXT_KEY_USAGE, &[0x55, 0x1d, 0x25]);
+        assert_eq!(KEY_CERT_SIGN, 5);
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_2_5_digits_positive() {
+        // RFC 5280, Section 4.1.2.5: Parse valid ASCII digit string to integer
+        assert_eq!(digits(b"2023").unwrap(), 2023);
+        assert_eq!(digits(b"0").unwrap(), 0);
+        assert_eq!(digits(b"09").unwrap(), 9);
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_2_5_digits_non_digit_negative() {
+        // RFC 5280, Section 4.1.2.5: Non-digit ASCII character causes Malformed error
+        assert_eq!(digits(b"20a3"), Err(Error::Malformed));
+        assert_eq!(digits(b"12 34"), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_2_5_days_from_civil_epoch_positive() {
+        // RFC 5280, Section 4.1.2.5: 1970-01-01 is Unix epoch 0 days
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(1970, 1, 2), 1);
+        assert_eq!(days_from_civil(2000, 1, 1), 10957);
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_2_5_days_from_civil_leap_year_positive() {
+        // RFC 5280, Section 4.1.2.5: Leap year calculations (2000 is leap year, 1900 is not)
+        let leap2000 = days_from_civil(2000, 3, 1) - days_from_civil(2000, 2, 28);
+        assert_eq!(leap2000, 2); // Includes Feb 29
+
+        let non_leap1900 = days_from_civil(1900, 3, 1) - days_from_civil(1900, 2, 28);
+        assert_eq!(non_leap1900, 1);
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_2_5_time_utctime_19xx_positive() {
+        // RFC 5280, Section 4.1.2.5.1: YY >= 50 interpreted as 19YY
+        let tlv = der::Tlv {
+            tag: der::UTC_TIME,
+            value: b"991231235959Z",
+            whole: b"",
+        };
+        // 1999-12-31T23:59:59Z -> 946684799 Unix timestamp
+        let t = time(&tlv).unwrap();
+        assert_eq!(t, 946684799);
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_2_5_time_utctime_20xx_positive() {
+        // RFC 5280, Section 4.1.2.5.1: YY < 50 interpreted as 20YY
+        let tlv = der::Tlv {
+            tag: der::UTC_TIME,
+            value: b"230101000000Z",
+            whole: b"",
+        };
+        // 2023-01-01T00:00:00Z -> 1672531200 Unix timestamp
+        let t = time(&tlv).unwrap();
+        assert_eq!(t, 1672531200);
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_2_5_time_generalizedtime_positive() {
+        // RFC 5280, Section 4.1.2.5.2: GeneralizedTime YYYYMMDDHHMMSSZ
+        let tlv = der::Tlv {
+            tag: der::GENERALIZED_TIME,
+            value: b"20380119031407Z",
+            whole: b"",
+        };
+        // 2038-01-19T03:14:07Z -> 2147483647
+        let t = time(&tlv).unwrap();
+        assert_eq!(t, 2147483647);
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_2_5_time_malformed_length_negative() {
+        // RFC 5280, Section 4.1.2.5: Invalid string length returns Malformed
+        let tlv = der::Tlv {
+            tag: der::UTC_TIME,
+            value: b"2301010000Z", // truncated seconds
+            whole: b"",
+        };
+        assert_eq!(time(&tlv), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_2_5_time_no_z_suffix_negative() {
+        // RFC 5280, Section 4.1.2.5: Time MUST end with 'Z'
+        let tlv = der::Tlv {
+            tag: der::UTC_TIME,
+            value: b"230101000000X",
+            whole: b"",
+        };
+        assert_eq!(time(&tlv), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_2_5_time_out_of_range_month_negative() {
+        // RFC 5280, Section 4.1.2.5: Month 13 is out of range
+        let tlv = der::Tlv {
+            tag: der::UTC_TIME,
+            value: b"231301000000Z",
+            whole: b"",
+        };
+        assert_eq!(time(&tlv), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_2_5_time_out_of_range_day_negative() {
+        // RFC 5280, Section 4.1.2.5: Day 32 is out of range
+        let tlv = der::Tlv {
+            tag: der::UTC_TIME,
+            value: b"230132000000Z",
+            whole: b"",
+        };
+        assert_eq!(time(&tlv), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_2_5_time_out_of_range_hour_negative() {
+        // RFC 5280, Section 4.1.2.5: Hour 24 is out of range
+        let tlv = der::Tlv {
+            tag: der::UTC_TIME,
+            value: b"230101240000Z",
+            whole: b"",
+        };
+        assert_eq!(time(&tlv), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn rfc5280_sec6_1_3_check_time_valid_positive() {
+        // RFC 5280, Section 6.1.3: Validity range check
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let der = make_cert_der(
+            false,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z", // 2020-01-01 -> 1577836800
+            b"300101000000Z", // 2030-01-01 -> 1893456000
+            &[],
+            &[0x00, 0x11, 0x22],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert_eq!(cert.check_time(1600000000), Ok(()));
+    }
+
+    #[test]
+    fn rfc5280_sec6_1_3_check_time_not_yet_valid_negative() {
+        // RFC 5280, Section 6.1.3: Current time before notBefore -> NotYetValid
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let der = make_cert_der(
+            false,
+            rsa_oid,
+            rsa_oid,
+            b"250101000000Z",
+            b"300101000000Z",
+            &[],
+            &[0x00, 0x11, 0x22],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert_eq!(cert.check_time(1600000000), Err(Error::NotYetValid));
+    }
+
+    #[test]
+    fn rfc5280_sec6_1_3_check_time_expired_negative() {
+        // RFC 5280, Section 6.1.3: Current time after notAfter -> Expired
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let der = make_cert_der(
+            false,
+            rsa_oid,
+            rsa_oid,
+            b"100101000000Z",
+            b"200101000000Z",
+            &[],
+            &[0x00, 0x11, 0x22],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert_eq!(cert.check_time(1600000000), Err(Error::Expired));
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_parse_valid_v1_cert_positive() {
+        // RFC 5280, Section 4.1: Parse valid v1 certificate
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let der = make_cert_der(
+            false,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &[],
+            &[0x00, 0x01, 0x02, 0x03],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert_eq!(cert.signature, &[0x01, 0x02, 0x03]);
+        assert_eq!(cert.not_before, 1577836800);
+        assert_eq!(cert.not_after, 1893456000);
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_parse_valid_v3_cert_positive() {
+        // RFC 5280, Section 4.1: Parse valid v3 certificate with extensions
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let san_val = enc_tlv(0x30, &enc_tlv(0x82, b"example.com"));
+        let ext_san = enc_tlv(0x30, &[enc_tlv(0x06, &[0x55, 0x1d, 0x11]), enc_tlv(0x04, &san_val)].concat());
+
+        let der = make_cert_der(
+            true,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &ext_san,
+            &[0x00, 0xaa, 0xbb],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert_eq!(cert.signature, &[0xaa, 0xbb]);
+        assert!(cert.alt_names().unwrap().is_some());
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_parse_not_sequence_negative() {
+        // RFC 5280, Section 4.1: Input not starting with SEQUENCE tag is Malformed
+        let der = [0x02, 0x01, 0x01]; // INTEGER tag
+        assert_eq!(Cert::parse(&der).err(), Some(Error::Malformed));
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_parse_trailing_octets_negative() {
+        // RFC 5280, Section 4.1: Trailing octets after certificate SEQUENCE is Malformed
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let mut der = make_cert_der(
+            false,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &[],
+            &[0x00, 0x01],
+        );
+        der.push(0x00); // trailing byte
+        assert_eq!(Cert::parse(&der).err(), Some(Error::Malformed));
+        assert_eq!(Cert::parse(&der).err(), Some(Error::Malformed));
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_1_2_parse_sig_alg_mismatch_negative() {
+        // RFC 5280, Section 4.1.1.2: Signature algorithms in TBS and outer must match
+        let oid1 = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]; // sha256
+        let oid2 = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x05]; // sha1
+        let der = make_cert_der(
+            false,
+            oid1,
+            oid2,
+            b"200101000000Z",
+            b"300101000000Z",
+            &[],
+            &[0x00, 0x01],
+        );
+        assert_eq!(Cert::parse(&der).err(), Some(Error::Malformed));
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_1_3_parse_invalid_signature_bits_negative() {
+        // RFC 5280, Section 4.1.1.3: BIT STRING leading unused-bits octet must be 0x00
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let der = make_cert_der(
+            false,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &[],
+            &[0x01, 0x01], // leading unused-bits byte non-zero
+        );
+        assert_eq!(Cert::parse(&der).err(), Some(Error::Malformed));
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_2_9_parse_extensions_in_v1_negative() {
+        // RFC 5280, Section 4.1.2.9: Extensions field MUST only appear if version is 3
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let ext_san = enc_tlv(0x30, &[enc_tlv(0x06, &[0x55, 0x1d, 0x11]), enc_tlv(0x04, &[0x30, 0x00])].concat());
+        let der = make_cert_der(
+            false, // v1 certificate
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &ext_san, // extensions attached
+            &[0x00, 0x01],
+        );
+        assert_eq!(Cert::parse(&der).err(), Some(Error::Malformed));
+    }
+
+    #[test]
+    fn rfc5280_sec4_2_check_critical_known_extension_positive() {
+        // RFC 5280, Section 4.2: Known extension with critical = true is accepted
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let bc_val = enc_tlv(0x30, &enc_tlv(0x01, &[0xff]));
+        let ext_bc_critical = enc_tlv(
+            0x30,
+            &[enc_tlv(0x06, BASIC_CONSTRAINTS), enc_tlv(0x01, &[0xff]), enc_tlv(0x04, &bc_val)].concat(),
+        );
+
+        let der = make_cert_der(
+            true,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &ext_bc_critical,
+            &[0x00, 0x01],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert_eq!(cert.check_critical(), Ok(()));
+    }
+
+    #[test]
+    fn rfc5280_sec4_2_check_critical_unknown_critical_negative() {
+        // RFC 5280, Section 4.2: Unrecognized critical extension returns UnsupportedCritical
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let unknown_oid = &[0x55, 0x1d, 0x99];
+        let ext_unknown_critical = enc_tlv(
+            0x30,
+            &[enc_tlv(0x06, unknown_oid), enc_tlv(0x01, &[0xff]), enc_tlv(0x04, &[0x01])].concat(),
+        );
+
+        let der = make_cert_der(
+            true,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &ext_unknown_critical,
+            &[0x00, 0x01],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert_eq!(cert.check_critical(), Err(Error::UnsupportedCritical));
+    }
+
+    #[test]
+    fn rfc5280_sec4_2_check_critical_unknown_noncritical_positive() {
+        // RFC 5280, Section 4.2: Unrecognized non-critical extension is ignored
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let unknown_oid = &[0x55, 0x1d, 0x99];
+        // critical is omitted (DEFAULT FALSE)
+        let ext_unknown = enc_tlv(
+            0x30,
+            &[enc_tlv(0x06, unknown_oid), enc_tlv(0x04, &[0x01])].concat(),
+        );
+
+        let der = make_cert_der(
+            true,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &ext_unknown,
+            &[0x00, 0x01],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert_eq!(cert.check_critical(), Ok(()));
+    }
+
+    #[test]
+    fn rfc5280_sec4_2_1_9_basic_constraints_absent_positive() {
+        // RFC 5280, Section 4.2.1.9: Absent basicConstraints returns Ok(None)
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let der = make_cert_der(
+            false,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &[],
+            &[0x00, 0x01],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert!(cert.basic_constraints().unwrap().is_none());    }
+
+    #[test]
+    fn rfc5280_sec4_2_1_9_basic_constraints_ca_true_pathlen_positive() {
+        // RFC 5280, Section 4.2.1.9: basicConstraints cA=true, pathLenConstraint=2
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let bc_val = enc_tlv(0x30, &[enc_tlv(0x01, &[0xff]), enc_tlv(0x02, &[0x02])].concat());
+        let ext_bc = enc_tlv(
+            0x30,
+            &[enc_tlv(0x06, BASIC_CONSTRAINTS), enc_tlv(0x04, &bc_val)].concat(),
+        );
+
+        let der = make_cert_der(
+            true,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &ext_bc,
+            &[0x00, 0x01],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        let bc = cert.basic_constraints().unwrap().unwrap();
+        assert_eq!(bc.ca, true);
+        assert_eq!(bc.path_len, Some(2));
+    }
+
+    #[test]
+    fn rfc5280_sec4_2_1_9_basic_constraints_ca_false_positive() {
+        // RFC 5280, Section 4.2.1.9: basicConstraints cA=false
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let bc_val = enc_tlv(0x30, &enc_tlv(0x01, &[0x00]));
+        let ext_bc = enc_tlv(
+            0x30,
+            &[enc_tlv(0x06, BASIC_CONSTRAINTS), enc_tlv(0x04, &bc_val)].concat(),
+        );
+
+        let der = make_cert_der(
+            true,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &ext_bc,
+            &[0x00, 0x01],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        let bc = cert.basic_constraints().unwrap().unwrap();
+        assert_eq!(bc.ca, false);
+        assert_eq!(bc.path_len, None);
+    }
+
+    #[test]
+    fn rfc5280_sec4_2_1_9_basic_constraints_malformed_negative() {
+        // RFC 5280, Section 4.2.1.9: Non-SEQUENCE extnValue returns Malformed
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let ext_bc = enc_tlv(
+            0x30,
+            &[enc_tlv(0x06, BASIC_CONSTRAINTS), enc_tlv(0x04, &[0x01, 0x01])].concat(),
+        );
+
+        let der = make_cert_der(
+            true,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &ext_bc,
+            &[0x00, 0x01],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert_eq!(cert.basic_constraints().err(), Some(Error::Malformed));
+    }
+
+    #[test]
+    fn rfc5280_sec4_2_1_3_may_sign_certs_absent_positive() {
+        // RFC 5280, Section 4.2.1.3: Absent keyUsage allows certificate signing
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let der = make_cert_der(
+            false,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &[],
+            &[0x00, 0x01],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert_eq!(cert.may_sign_certs().unwrap(), true);
+    }
+
+    #[test]
+    fn rfc5280_sec4_2_1_3_may_sign_certs_key_cert_sign_set_positive() {
+        // RFC 5280, Section 4.2.1.3: keyUsage with keyCertSign (bit 5) set
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let ku_val = enc_tlv(0x03, &[0x02, 0x04]); // 0x04 has bit 5 set
+        let ext_ku = enc_tlv(
+            0x30,
+            &[enc_tlv(0x06, KEY_USAGE), enc_tlv(0x04, &ku_val)].concat(),
+        );
+
+        let der = make_cert_der(
+            true,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &ext_ku,
+            &[0x00, 0x01],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert_eq!(cert.may_sign_certs().unwrap(), true);
+    }
+
+    #[test]
+    fn rfc5280_sec4_2_1_3_may_sign_certs_key_cert_sign_unset_negative() {
+        // RFC 5280, Section 4.2.1.3: keyUsage present but keyCertSign (bit 5) unset
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let ku_val = enc_tlv(0x03, &[0x07, 0x80]); // digitalSignature only (bit 0)
+        let ext_ku = enc_tlv(
+            0x30,
+            &[enc_tlv(0x06, KEY_USAGE), enc_tlv(0x04, &ku_val)].concat(),
+        );
+
+        let der = make_cert_der(
+            true,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &ext_ku,
+            &[0x00, 0x01],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert_eq!(cert.may_sign_certs().unwrap(), false);
+    }
+
+    #[test]
+    fn rfc5280_sec4_2_1_3_may_sign_certs_malformed_negative() {
+        // RFC 5280, Section 4.2.1.3: Non-BIT_STRING keyUsage content is Malformed
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let ext_ku = enc_tlv(
+            0x30,
+            &[enc_tlv(0x06, KEY_USAGE), enc_tlv(0x04, &[0x02, 0x01, 0x04])].concat(),
+        );
+
+        let der = make_cert_der(
+            true,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &ext_ku,
+            &[0x00, 0x01],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert_eq!(cert.may_sign_certs().err(), Some(Error::Malformed));
+    }
+
+    #[test]
+    fn rfc5280_sec4_2_1_6_alt_names_absent_positive() {
+        // RFC 5280, Section 4.2.1.6: Absent subjectAltName returns Ok(None)
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let der = make_cert_der(
+            false,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &[],
+            &[0x00, 0x01],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert!(cert.alt_names().unwrap().is_none());
+    }
+
+    #[test]
+    fn rfc5280_sec4_2_1_6_alt_names_present_positive() {
+        // RFC 5280, Section 4.2.1.6: Present subjectAltName returns Reader over sequence
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let san_val = enc_tlv(0x30, &enc_tlv(0x82, b"test.example.com"));
+        let ext_san = enc_tlv(
+            0x30,
+            &[enc_tlv(0x06, SUBJECT_ALT_NAME), enc_tlv(0x04, &san_val)].concat(),
+        );
+
+        let der = make_cert_der(
+            true,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &ext_san,
+            &[0x00, 0x01],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        let mut r = cert.alt_names().unwrap().unwrap();
+        let tag_val = r.any().unwrap();
+        assert_eq!(tag_val.tag, 0x82);
+        assert_eq!(tag_val.value, b"test.example.com");
+    }
+
+    #[test]
+    fn rfc5280_sec4_2_1_6_alt_names_malformed_negative() {
+        // RFC 5280, Section 4.2.1.6: Non-SEQUENCE subjectAltName content returns Malformed
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let ext_san = enc_tlv(
+            0x30,
+            &[enc_tlv(0x06, SUBJECT_ALT_NAME), enc_tlv(0x04, &[0x04, 0x02, 0x00, 0x00])].concat(),
+        );
+
+        let der = make_cert_der(
+            true,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &ext_san,
+            &[0x00, 0x01],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert_eq!(cert.alt_names().err(), Some(Error::Malformed));
+    }
+
+    #[test]
+    fn rfc5280_sec4_1_2_9_find_and_extensions_private_helpers() {
+        // RFC 5280, Section 4.1.2.9: Internal find and Extensions iterator unit test
+        let rsa_oid = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let ext_bc = enc_tlv(
+            0x30,
+            &[enc_tlv(0x06, BASIC_CONSTRAINTS), enc_tlv(0x04, &[0x30, 0x00])].concat(),
+        );
+
+        let der = make_cert_der(
+            true,
+            rsa_oid,
+            rsa_oid,
+            b"200101000000Z",
+            b"300101000000Z",
+            &ext_bc,
+            &[0x00, 0x01],
+        );
+        let cert = Cert::parse(&der).unwrap();
+        assert!(cert.find(BASIC_CONSTRAINTS).unwrap().is_some());
+        assert!(cert.find(KEY_USAGE).unwrap().is_none());
+
+        let mut count = 0;
+        for item in cert.extensions() {
+            assert!(item.is_ok());
+            count += 1;
+        }
+        assert_eq!(count, 1);
+    }
 }

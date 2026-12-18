@@ -37,7 +37,7 @@ impl<T: Transform> Inbound<T> {
 }
 
 impl<T: Transform> Open for Inbound<T> {
-    fn doit<'a>(&mut self, packet: &'a mut [u8]) -> Result<Option<Opened<'a>>, Error> {
+    fn open<'a>(&mut self, packet: &'a mut [u8]) -> Result<Option<Opened<'a>>, Error> {
         let spi = crate::spi(packet);
         let (low, parts) = packet::parse(
             packet,
@@ -73,5 +73,71 @@ impl<T: Transform> Open for Inbound<T> {
             next_header,
             payload,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct DummyTransform;
+
+    impl Transform for DummyTransform {
+        fn iv_len(&self) -> usize {
+            0
+        }
+        fn icv_len(&self) -> usize {
+            0
+        }
+        fn block_len(&self) -> usize {
+            1
+        }
+        fn seal(
+            &mut self,
+            _header: Header,
+            _iv: &mut [u8],
+            _data: &mut [u8],
+            _icv: &mut [u8],
+        ) -> Result<(), Error> {
+            Ok(())
+        }
+        fn open(
+            &mut self,
+            _header: Header,
+            _iv: &[u8],
+            _data: &mut [u8],
+            _icv: &[u8],
+        ) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    // RFC 4303, section 2.6: The protocol value 59 (which means "no next header")
+    // MUST be used to designate a "dummy" packet.
+    #[test]
+    fn rfc4303_2_6_unit_no_next_header_constant() {
+        assert_eq!(NO_NEXT_HEADER, 59);
+    }
+
+    // RFC 4303, section 2.1: The SPI value of zero (0) is reserved for local,
+    // implementation-specific use and MUST NOT be sent on the wire.
+    #[test]
+    fn rfc4303_2_1_unit_inbound_new_spi_zero_error() {
+        assert_eq!(Inbound::new(0, false, DummyTransform).err(), Some(Error::Spi));
+    }
+
+    // RFC 4303, section 2.1: Creating an Inbound SA with a valid non-zero SPI succeeds.
+    #[test]
+    fn rfc4303_2_1_unit_inbound_new_valid_spi() {
+        assert!(Inbound::new(0x1234_5678, false, DummyTransform).is_ok());
+    }
+
+    // RFC 4303, section 3.4.3: Anti-replay service processing can be disabled via without_anti_replay.
+    #[test]
+    fn rfc4303_3_4_3_unit_without_anti_replay_builder() {
+        let inbound = Inbound::new(0x1234_5678, false, DummyTransform)
+            .unwrap()
+            .without_anti_replay();
+        assert_eq!(inbound.spi, 0x1234_5678);
     }
 }

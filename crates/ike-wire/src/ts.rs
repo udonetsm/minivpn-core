@@ -91,7 +91,7 @@ pub struct Selectors<'a> {
 impl<'a> Selectors<'a> {
     /// `body` is the TS body without the generic header. No selectors is
     /// `Malformed` (RFC 7296, section 3.13).
-    pub fn doit(body: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(body: &'a [u8]) -> Result<Self, Error> {
         if body.len() < FIXED_LEN || body[0] == 0 {
             return Err(Error::Malformed);
         }
@@ -167,4 +167,120 @@ pub fn write(selectors: &[Selector], out: &mut [u8]) -> Result<usize, Error> {
         }
     }
     Ok(len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // RFC 7296, Section 3.13 & 3.13.1: Unit tests for private constants and functions in ts.rs
+
+    #[test]
+    fn rfc7296_sec3_13_private_constants_verification() {
+        // RFC 7296, Section 3.13.1: TS Type for IPv4 Address Range is 7
+        assert_eq!(TS_IPV4_ADDR_RANGE, 7);
+        // RFC 7296, Section 3.13: Header size of TS payload body (Count + 3 RESERVED octets) is 4
+        assert_eq!(FIXED_LEN, 4);
+        // RFC 7296, Section 3.13.1: Fixed header size of a Traffic Selector substructure is 8
+        assert_eq!(HEAD_LEN, 8);
+        // RFC 7296, Section 3.13.1: Total size of an IPv4 Traffic Selector substructure is 16
+        assert_eq!(IPV4_LEN, 16);
+    }
+
+    #[test]
+    fn rfc7296_sec3_13_1_private_selector_parse_v4_success() {
+        // RFC 7296, Section 3.13.1: Test private Selector::parse with valid 16-octet IPv4 selector
+        let sub = [
+            TS_IPV4_ADDR_RANGE, // TS Type: 7
+            6,                  // IP Protocol ID: TCP (6)
+            0x00, 0x10,         // Selector Length: 16
+            0x00, 0x50,         // Start Port: 80
+            0x00, 0x50,         // End Port: 80
+            192, 168, 1, 1,     // Starting Address
+            192, 168, 1, 254,   // Ending Address
+        ];
+        let selector = Selector::parse(&sub).expect("Valid 16-octet IPv4 selector MUST parse successfully");
+        assert_eq!(selector.protocol, 6);
+        assert_eq!(selector.start_port, 80);
+        assert_eq!(selector.end_port, 80);
+        assert_eq!(
+            selector.range,
+            Range::V4 {
+                start: [192, 168, 1, 1],
+                end: [192, 168, 1, 254],
+            }
+        );
+    }
+
+    #[test]
+    fn rfc7296_sec3_13_1_private_selector_parse_v4_length_mismatch_malformed() {
+        // RFC 7296, Section 3.13.1: Test private Selector::parse with TS Type 7 but length != 16
+        let sub = [
+            TS_IPV4_ADDR_RANGE, // TS Type: 7
+            17,                 // IP Protocol ID: UDP
+            0x00, 0x0C,         // Selector Length field says 12
+            0x00, 0x35,         // Start Port: 53
+            0x00, 0x35,         // End Port: 53
+            10, 0, 0, 1,        // Only 12 octets total provided
+        ];
+        let err = Selector::parse(&sub).expect_err("IPv4 selector with length != 16 MUST return Error::Malformed");
+        assert_eq!(err, Error::Malformed);
+    }
+
+    #[test]
+    fn rfc7296_sec3_13_1_private_selector_parse_other_ts_type() {
+        // RFC 7296, Section 3.13.1: Test private Selector::parse with non-v4 TS Type (e.g. 8 for IPv6)
+        let sub = [
+            8,                  // TS Type: 8 (TS_IPV6_ADDR_RANGE)
+            0,                  // IP Protocol ID: 0 (any)
+            0x00, 0x28,         // Selector Length: 40
+            0x00, 0x00,         // Start Port: 0
+            0xFF, 0xFF,         // End Port: 65535
+        ];
+        let selector = Selector::parse(&sub).expect("Non-v4 TS Type MUST parse as Range::Other");
+        assert_eq!(selector.protocol, 0);
+        assert_eq!(selector.start_port, 0);
+        assert_eq!(selector.end_port, 65535);
+        assert_eq!(selector.range, Range::Other(8));
+    }
+
+    #[test]
+    fn rfc7296_sec3_13_private_selectors_take_short_rest_malformed() {
+        // RFC 7296, Section 3.13.1: Test private Selectors::take when rest.len() < HEAD_LEN (8)
+        let body = [
+            1, 0, 0, 0, // FIXED_LEN header: 1 selector expected
+            7, 0, 0,    // Only 3 bytes in selector (less than 8 HEAD_LEN)
+        ];
+        let mut selectors = Selectors::parse(&body).expect("Initial Selectors construction succeeds");
+        let err = Selectors::take(&mut selectors).expect_err("Selector shorter than HEAD_LEN MUST return Error::Malformed");
+        assert_eq!(err, Error::Malformed);
+    }
+
+    #[test]
+    fn rfc7296_sec3_13_private_selectors_take_invalid_len_malformed() {
+        // RFC 7296, Section 3.13.1: Test private Selectors::take when length < HEAD_LEN or > rest.len()
+        let body = [
+            1, 0, 0, 0, // FIXED_LEN header: 1 selector
+            7, 0, 0, 4, // Selector Length field = 4 (< HEAD_LEN 8)
+            0, 0, 0, 0,
+        ];
+        let mut selectors = Selectors::parse(&body).expect("Initial Selectors construction succeeds");
+        let err = Selectors::take(&mut selectors).expect_err("Selector Length < 8 MUST return Error::Malformed");
+        assert_eq!(err, Error::Malformed);
+    }
+
+    #[test]
+    fn rfc7296_sec3_13_private_selectors_take_count_mismatch_malformed() {
+        // RFC 7296, Section 3.13: Test private Selectors::take when left == 0 but tail is not empty
+        let body = [
+            1, 0, 0, 0, // Header claims 1 selector
+            // Selector 1 (16 bytes)
+            7, 0, 0, 16, 0, 0, 0xFF, 0xFF, 10, 0, 0, 1, 10, 0, 0, 2,
+            // Extra trailing selector (16 bytes)
+            7, 0, 0, 16, 0, 0, 0xFF, 0xFF, 10, 0, 0, 3, 10, 0, 0, 4,
+        ];
+        let mut selectors = Selectors::parse(&body).expect("Initial Selectors construction succeeds");
+        let err = Selectors::take(&mut selectors).expect_err("Trailing data after expected count MUST return Error::Malformed");
+        assert_eq!(err, Error::Malformed);
+    }
 }

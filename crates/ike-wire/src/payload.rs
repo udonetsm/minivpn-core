@@ -42,7 +42,7 @@ pub struct Payloads<'a> {
 impl<'a> Payloads<'a> {
     /// `first` is the type of the first payload; `body` holds exactly the
     /// chain, without padding (RFC 7296, sections 3.2 and 3.14).
-    pub fn doit(first: u8, body: &'a [u8]) -> Self {
+    pub fn parse(first: u8, body: &'a [u8]) -> Self {
         Payloads {
             kind: first,
             rest: body,
@@ -123,7 +123,7 @@ mod tests {
         body[2..4].copy_from_slice(&8u16.to_be_bytes()); // Length: 8
         body[4..8].copy_from_slice(&[1, 2, 3, 4]);
 
-        let mut payloads = Payloads::doit(33, &body);
+        let mut payloads = Payloads::parse(33, &body);
         // Вызываем именно внутренний метод Payloads::take(&mut payloads)
         let payload = Payloads::take(&mut payloads).expect("take MUST succeed on valid 8-byte payload");
 
@@ -139,7 +139,7 @@ mod tests {
     fn rfc7296_sec3_2_private_take_method_truncated_header() {
         // RFC 7296, Section 3.2: Payloads::take MUST return Error::Malformed if buffer < GENERIC_LEN (4)
         let short_body = [0u8; 2];
-        let mut payloads = Payloads::doit(33, &short_body);
+        let mut payloads = Payloads::parse(33, &short_body);
 
         let err = Payloads::take(&mut payloads).expect_err("take MUST fail when buffer < 4");
         assert_eq!(err, Error::Malformed);
@@ -153,7 +153,7 @@ mod tests {
         body[1] = 0;
         body[2..4].copy_from_slice(&2u16.to_be_bytes()); // Length 2 (< 4)
 
-        let mut payloads = Payloads::doit(33, &body);
+        let mut payloads = Payloads::parse(33, &body);
         let err = Payloads::take(&mut payloads).expect_err("take MUST fail when payload length < 4");
         assert_eq!(err, Error::Malformed);
     }

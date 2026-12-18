@@ -108,7 +108,7 @@ impl IkeSa {
             spi_i: &spis.0,
             spi_r: &spis.1,
         };
-        let keys = IkeKeys::doit(suite.prf, seed, exchange, suite.alg.key_lens(), &mut buf)?;
+        let keys = IkeKeys::derive(suite.prf, seed, exchange, suite.alg.key_lens(), &mut buf)?;
         // SK_ei and SK_ai protect what the original initiator sends
         // (RFC 7296, section 2.14).
         let (e_out, a_out, e_in, a_in) = if initiator {
@@ -174,5 +174,146 @@ impl IkeSa {
             &self.sk_pr
         };
         &key[..self.suite.prf.out_len()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::select::Chosen;
+
+    // RFC 7296, Section 3.3.2: Transform Substructure (PRF and Encryption/Integrity).
+    // Suite struct MUST support Debug, Clone, Copy, PartialEq, and Eq traits.
+    #[test]
+    fn rfc7296_section_3_3_2_suite_debug_and_eq_traits() {
+        let chosen = Chosen {
+            num: 1,
+            spi: &[],
+            encr: 12, // ENCR_AES_CBC
+            key_bits: Some(128),
+            integ: Some(12), // AUTH_HMAC_SHA2_256_128
+            prf: Some(5), // PRF_HMAC_SHA2_256
+            dh: Some(14),
+            esn: None,
+        };
+        let suite1 = Suite::from_chosen(&chosen).expect("valid chosen proposal");
+        let suite2 = suite1; // Copy
+        let suite3 = suite1.clone(); // Clone
+        assert_eq!(suite1, suite2);
+        assert_eq!(suite1, suite3);
+    }
+
+    // RFC 7296, Section 3.3.5: Key Length Attribute.
+    // Missing PRF or key_bits MUST return Error::Unsupported.
+    #[test]
+    fn rfc7296_section_3_3_5_suite_from_chosen_unsupported_error() {
+        let missing_prf = Chosen {
+            num: 1,
+            spi: &[],
+            encr: 12,
+            key_bits: Some(128),
+            integ: Some(12),
+            prf: None,
+            dh: Some(14),
+            esn: None,
+        };
+        assert_eq!(Suite::from_chosen(&missing_prf), Err(Error::Unsupported));
+
+        let missing_key_bits = Chosen {
+            num: 1,
+            spi: &[],
+            encr: 12,
+            key_bits: None,
+            integ: Some(12),
+            prf: Some(5),
+            dh: Some(14),
+            esn: None,
+        };
+        assert_eq!(Suite::from_chosen(&missing_key_bits), Err(Error::Unsupported));
+    }
+
+    // RFC 7296, Section 2.14: Keying Material for IKE SA (IKE_SA_INIT).
+    // Initial SA MUST initialize window sequence starting from Message ID 1.
+    #[test]
+    fn rfc7296_section_2_14_ikesa_initial_key_derivation() {
+        let chosen = Chosen {
+            num: 1,
+            spi: &[],
+            encr: 12,
+            key_bits: Some(128),
+            integ: Some(12),
+            prf: Some(5),
+            dh: Some(14),
+            esn: None,
+        };
+        let suite = Suite::from_chosen(&chosen).expect("valid suite");
+        let shared = [0u8; 32];
+        let nonces = ([0x01u8; 32].as_slice(), [0x02u8; 32].as_slice());
+        let spis = ([0x11u8; 8], [0x22u8; 8]);
+
+        let sa = IkeSa::initial(suite, &shared, nonces, spis).expect("IkeSa initial created");
+        assert_eq!(sa.spi_i(), &[0x11u8; 8]);
+        assert_eq!(sa.spi_r(), &[0x22u8; 8]);
+        assert!(sa.is_initiator());
+        assert_eq!(sa.suite(), suite);
+        assert_eq!(sa.window.peek_next(), 1);
+    }
+
+    // RFC 7296, Section 2.18: Rekeying IKE SAs.
+    // Rekeyed SA MUST initialize window sequence starting from Message ID 0.
+    #[test]
+    fn rfc7296_section_2_18_ikesa_rekeyed_key_derivation() {
+        let chosen = Chosen {
+            num: 1,
+            spi: &[],
+            encr: 12,
+            key_bits: Some(128),
+            integ: Some(12),
+            prf: Some(5),
+            dh: Some(14),
+            esn: None,
+        };
+        let suite = Suite::from_chosen(&chosen).expect("valid suite");
+        let shared = [0u8; 32];
+        let nonces = ([0x01u8; 32].as_slice(), [0x02u8; 32].as_slice());
+        let spis = ([0x11u8; 8], [0x22u8; 8]);
+
+        let old_sa = IkeSa::initial(suite, &shared, nonces, spis).expect("old sa created");
+        let new_spis = ([0x33u8; 8], [0x44u8; 8]);
+        let rekeyed_sa = IkeSa::rekeyed(&old_sa, suite, &shared, nonces, new_spis, false)
+            .expect("rekeyed sa created");
+
+        assert_eq!(rekeyed_sa.spi_i(), &[0x33u8; 8]);
+        assert_eq!(rekeyed_sa.spi_r(), &[0x44u8; 8]);
+        assert!(!rekeyed_sa.is_initiator());
+        assert_eq!(rekeyed_sa.window.peek_next(), 0);
+    }
+
+    // RFC 7296, Section 2.15: Authentication of the IKE SA (SK_pi / SK_pr selection).
+    // Initiator uses SK_pi for its own AUTH and SK_pr for peer's AUTH.
+    #[test]
+    fn rfc7296_section_2_15_ikesa_sk_p_authentication_key_selection() {
+        let chosen = Chosen {
+            num: 1,
+            spi: &[],
+            encr: 12,
+            key_bits: Some(128),
+            integ: Some(12),
+            prf: Some(5),
+            dh: Some(14),
+            esn: None,
+        };
+        let suite = Suite::from_chosen(&chosen).expect("valid suite");
+        let shared = [0u8; 32];
+        let nonces = ([0x01u8; 32].as_slice(), [0x02u8; 32].as_slice());
+        let spis = ([0x11u8; 8], [0x22u8; 8]);
+
+        let sa_init = IkeSa::initial(suite, &shared, nonces, spis).expect("initiator sa");
+        let our_sk_p = sa_init.sk_p(true);
+        let peer_sk_p = sa_init.sk_p(false);
+
+        assert_eq!(our_sk_p.len(), suite.prf.out_len());
+        assert_eq!(peer_sk_p.len(), suite.prf.out_len());
+        assert_eq!(sa_init.sk_d().len(), suite.prf.out_len());
     }
 }

@@ -41,7 +41,7 @@ fn rfc7296_sec3_8_valid_auth_parsing_rsa() {
     body.extend_from_slice(&[auth::RSA_SIGNATURE, 0x00, 0x00, 0x00]); // Auth Method + 3 octets RESERVED
     body.extend_from_slice(&auth_data);
 
-    let parsed = auth::Auth::doit(&body).expect("Valid RSA AUTH body MUST be parsed successfully");
+    let parsed = auth::Auth::parse(&body).expect("Valid RSA AUTH body MUST be parsed successfully");
     assert_eq!(parsed.method, auth::RSA_SIGNATURE);
     assert_eq!(parsed.data, &auth_data);
 }
@@ -54,7 +54,7 @@ fn rfc7296_sec3_8_valid_auth_parsing_shared_key() {
     body.extend_from_slice(&[auth::SHARED_KEY_MIC, 0x00, 0x00, 0x00]);
     body.extend_from_slice(&auth_data);
 
-    let parsed = auth::Auth::doit(&body).expect("Valid Shared Key MIC AUTH body MUST be parsed successfully");
+    let parsed = auth::Auth::parse(&body).expect("Valid Shared Key MIC AUTH body MUST be parsed successfully");
     assert_eq!(parsed.method, auth::SHARED_KEY_MIC);
     assert_eq!(parsed.data, &auth_data);
 }
@@ -67,7 +67,7 @@ fn rfc7427_sec3_valid_auth_parsing_digital_signature() {
     body.extend_from_slice(&[auth::DIGITAL_SIGNATURE, 0x00, 0x00, 0x00]);
     body.extend_from_slice(&auth_data);
 
-    let parsed = auth::Auth::doit(&body).expect("Valid Digital Signature AUTH body MUST be parsed successfully");
+    let parsed = auth::Auth::parse(&body).expect("Valid Digital Signature AUTH body MUST be parsed successfully");
     assert_eq!(parsed.method, auth::DIGITAL_SIGNATURE);
     assert_eq!(parsed.data, &auth_data);
 }
@@ -81,7 +81,7 @@ fn rfc7296_sec3_8_reserved_field_ignored_on_receipt() {
     body.extend_from_slice(&[auth::RSA_SIGNATURE, 0xFF, 0xAA, 0x55]); // Dirty RESERVED field
     body.extend_from_slice(&auth_data);
 
-    let parsed = auth::Auth::doit(&body).expect("Non-zero RESERVED field MUST be ignored on receipt");
+    let parsed = auth::Auth::parse(&body).expect("Non-zero RESERVED field MUST be ignored on receipt");
     assert_eq!(parsed.method, auth::RSA_SIGNATURE);
     assert_eq!(parsed.data, &auth_data);
 }
@@ -90,7 +90,7 @@ fn rfc7296_sec3_8_reserved_field_ignored_on_receipt() {
 fn rfc7296_sec3_8_empty_body_rejection() {
     // RFC 7296, Section 3.8: Empty AUTH body MUST return Error::Malformed
     let empty = [];
-    let err = auth::Auth::doit(&empty).expect_err("Empty AUTH body MUST be rejected");
+    let err = auth::Auth::parse(&empty).expect_err("Empty AUTH body MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -98,7 +98,7 @@ fn rfc7296_sec3_8_empty_body_rejection() {
 fn rfc7296_sec3_8_truncated_header_1_byte() {
     // RFC 7296, Section 3.8: Body shorter than 4-octet fixed header MUST be rejected.
     let body = [0x01];
-    let err = auth::Auth::doit(&body).expect_err("1-byte truncated AUTH body MUST be rejected");
+    let err = auth::Auth::parse(&body).expect_err("1-byte truncated AUTH body MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -106,7 +106,7 @@ fn rfc7296_sec3_8_truncated_header_1_byte() {
 fn rfc7296_sec3_8_truncated_header_2_bytes() {
     // RFC 7296, Section 3.8: Body with 2 octets MUST be rejected.
     let body = [0x01, 0x00];
-    let err = auth::Auth::doit(&body).expect_err("2-byte truncated AUTH body MUST be rejected");
+    let err = auth::Auth::parse(&body).expect_err("2-byte truncated AUTH body MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -114,7 +114,7 @@ fn rfc7296_sec3_8_truncated_header_2_bytes() {
 fn rfc7296_sec3_8_truncated_header_3_bytes() {
     // RFC 7296, Section 3.8: Body with 3 octets MUST be rejected.
     let body = [0x01, 0x00, 0x00];
-    let err = auth::Auth::doit(&body).expect_err("3-byte truncated AUTH body MUST be rejected");
+    let err = auth::Auth::parse(&body).expect_err("3-byte truncated AUTH body MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -122,7 +122,7 @@ fn rfc7296_sec3_8_truncated_header_3_bytes() {
 fn rfc7296_sec3_8_exact_4_bytes_no_data_rejection() {
     // RFC 7296, Section 3.8: AUTH payload containing only 4 octets header with 0 octets of Authentication Data MUST be rejected.
     let body = [0x01, 0x00, 0x00, 0x00];
-    let err = auth::Auth::doit(&body).expect_err("AUTH body with 0 octets of Authentication Data MUST be rejected");
+    let err = auth::Auth::parse(&body).expect_err("AUTH body with 0 octets of Authentication Data MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -175,7 +175,7 @@ fn rfc7296_sec3_8_write_and_parse_roundtrip() {
     let mut buf = [0u8; 32];
     let len = orig_auth.write(&mut buf).expect("Write MUST succeed");
 
-    let parsed_auth = auth::Auth::doit(&buf[..len]).expect("Parse of serialized AUTH buffer MUST succeed");
+    let parsed_auth = auth::Auth::parse(&buf[..len]).expect("Parse of serialized AUTH buffer MUST succeed");
     assert_eq!(parsed_auth.method, orig_auth.method);
     assert_eq!(parsed_auth.data, orig_auth.data);
 }

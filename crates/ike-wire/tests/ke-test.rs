@@ -33,7 +33,7 @@ fn rfc7296_sec3_4_valid_ke_payload_parsing() {
     let dh_data = [0xABu8; 256];
     body.extend_from_slice(&dh_data);
 
-    let parsed = ke::Ke::doit(&body).expect("Valid KE payload body MUST be parsed successfully");
+    let parsed = ke::Ke::parse(&body).expect("Valid KE payload body MUST be parsed successfully");
     assert_eq!(parsed.group, 14);
     assert_eq!(parsed.data, &dh_data);
 }
@@ -48,7 +48,7 @@ fn rfc7296_sec3_4_ecp256_ke_payload_parsing() {
     let ecp_data = [0x42u8; 64];
     body.extend_from_slice(&ecp_data);
 
-    let parsed = ke::Ke::doit(&body).expect("Valid KE ECP256 body MUST be parsed successfully");
+    let parsed = ke::Ke::parse(&body).expect("Valid KE ECP256 body MUST be parsed successfully");
     assert_eq!(parsed.group, 19);
     assert_eq!(parsed.data, &ecp_data);
 }
@@ -63,7 +63,7 @@ fn rfc7296_sec3_4_reserved_field_ignored_on_receipt() {
     let dh_data = [0x12, 0x34, 0x56, 0x78];
     body.extend_from_slice(&dh_data);
 
-    let parsed = ke::Ke::doit(&body).expect("Non-zero RESERVED field MUST be ignored on receipt");
+    let parsed = ke::Ke::parse(&body).expect("Non-zero RESERVED field MUST be ignored on receipt");
     assert_eq!(parsed.group, 14);
     assert_eq!(parsed.data, &dh_data);
 }
@@ -72,7 +72,7 @@ fn rfc7296_sec3_4_reserved_field_ignored_on_receipt() {
 fn rfc7296_sec3_4_empty_body_rejection() {
     // RFC 7296, Section 3.4: Empty KE body is invalid.
     let empty = [];
-    let err = ke::Ke::doit(&empty).expect_err("Empty KE body MUST be rejected");
+    let err = ke::Ke::parse(&empty).expect_err("Empty KE body MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -80,7 +80,7 @@ fn rfc7296_sec3_4_empty_body_rejection() {
 fn rfc7296_sec3_4_truncated_header_1_byte() {
     // RFC 7296, Section 3.4: Body shorter than 4-octet fixed header MUST be rejected.
     let body = [0x00];
-    let err = ke::Ke::doit(&body).expect_err("1-byte truncated KE body MUST be rejected");
+    let err = ke::Ke::parse(&body).expect_err("1-byte truncated KE body MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -88,7 +88,7 @@ fn rfc7296_sec3_4_truncated_header_1_byte() {
 fn rfc7296_sec3_4_truncated_header_2_bytes() {
     // RFC 7296, Section 3.4: Body with only DH Group Num (2 octets) MUST be rejected.
     let body = [0x00, 0x0E];
-    let err = ke::Ke::doit(&body).expect_err("2-byte truncated KE body MUST be rejected");
+    let err = ke::Ke::parse(&body).expect_err("2-byte truncated KE body MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -96,7 +96,7 @@ fn rfc7296_sec3_4_truncated_header_2_bytes() {
 fn rfc7296_sec3_4_truncated_header_3_bytes() {
     // RFC 7296, Section 3.4: Body with 3 octets (group + 1 byte reserved) MUST be rejected.
     let body = [0x00, 0x0E, 0x00];
-    let err = ke::Ke::doit(&body).expect_err("3-byte truncated KE body MUST be rejected");
+    let err = ke::Ke::parse(&body).expect_err("3-byte truncated KE body MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -105,7 +105,7 @@ fn rfc7296_sec3_4_exact_4_bytes_no_data_rejection() {
     // RFC 7296, Section 3.4: "The length of the Key Exchange Data MUST be the length of the public value for the specified Diffie-Hellman group."
     // A KE body containing only 4 octets header with 0 octets data MUST be rejected.
     let body = [0x00, 0x0E, 0x00, 0x00];
-    let err = ke::Ke::doit(&body).expect_err("KE body with 0 bytes of Key Exchange Data MUST be rejected");
+    let err = ke::Ke::parse(&body).expect_err("KE body with 0 bytes of Key Exchange Data MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -159,7 +159,7 @@ fn rfc7296_sec3_4_write_and_parse_roundtrip() {
     let mut buf = [0u8; 32];
     let len = orig_ke.write(&mut buf).expect("Write MUST succeed");
 
-    let parsed_ke = ke::Ke::doit(&buf[..len]).expect("Parse written buffer MUST succeed");
+    let parsed_ke = ke::Ke::parse(&buf[..len]).expect("Parse written buffer MUST succeed");
     assert_eq!(parsed_ke.group, orig_ke.group);
     assert_eq!(parsed_ke.data, orig_ke.data);
 }

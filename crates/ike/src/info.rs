@@ -72,7 +72,7 @@ fn build(
         let mut body = [0u8; 4 + 4 * MAX_SPIS];
         if items.delete_ike {
             let n = Delete::Ike.write(&mut body)?;
-            chain.doit(delete::PAYLOAD, &body[..n])?;
+            chain.append(delete::PAYLOAD, &body[..n])?;
         }
         if !items.delete_child.is_empty() {
             if items.delete_child.len() > MAX_SPIS {
@@ -83,7 +83,7 @@ fn build(
                 spis: items.delete_child,
             }
             .write(&mut body)?;
-            chain.doit(delete::PAYLOAD, &body[..n])?;
+            chain.append(delete::PAYLOAD, &body[..n])?;
         }
         Ok(())
     })
@@ -105,7 +105,7 @@ pub fn deletes<'a>(message: &Opened<'a>) -> impl Iterator<Item = Result<Delete<'
         .payloads()
         .flatten()
         .filter(|p| p.kind == delete::PAYLOAD)
-        .map(|p| Delete::doit(p.data).map_err(Error::from))
+        .map(|p| Delete::parse(p.data).map_err(Error::from))
 }
 
 /// The notifications of a message (RFC 7296, section 3.10). A damaged body
@@ -115,5 +115,5 @@ pub fn notifies<'a>(message: &Opened<'a>) -> impl Iterator<Item = Result<Notify<
         .payloads()
         .flatten()
         .filter(|p| p.kind == notify::PAYLOAD)
-        .map(|p| Notify::doit(p.data).map_err(Error::from))
+        .map(|p| Notify::parse(p.data).map_err(Error::from))
 }

@@ -44,7 +44,7 @@ fn rfc7296_sec3_5_valid_ipv4_id_parsing() {
     body[1..4].copy_from_slice(&[0, 0, 0]); // RESERVED
     body[4..8].copy_from_slice(&[192, 168, 1, 1]);
 
-    let parsed = id::Id::doit(&body).expect("Valid IPv4 ID payload MUST be parsed successfully");
+    let parsed = id::Id::parse(&body).expect("Valid IPv4 ID payload MUST be parsed successfully");
     assert_eq!(parsed.kind, id::ID_IPV4_ADDR);
     assert_eq!(parsed.data, &[192, 168, 1, 1]);
 }
@@ -60,7 +60,7 @@ fn rfc7296_sec3_5_valid_ipv6_id_parsing() {
     ];
     body.extend_from_slice(&ipv6_bytes);
 
-    let parsed = id::Id::doit(&body).expect("Valid IPv6 ID payload MUST be parsed successfully");
+    let parsed = id::Id::parse(&body).expect("Valid IPv6 ID payload MUST be parsed successfully");
     assert_eq!(parsed.kind, id::ID_IPV6_ADDR);
     assert_eq!(parsed.data, &ipv6_bytes);
 }
@@ -73,7 +73,7 @@ fn rfc7296_sec3_5_valid_fqdn_id_parsing() {
     body.extend_from_slice(&[id::ID_FQDN, 0, 0, 0]);
     body.extend_from_slice(fqdn_str);
 
-    let parsed = id::Id::doit(&body).expect("Valid FQDN ID payload MUST be parsed successfully");
+    let parsed = id::Id::parse(&body).expect("Valid FQDN ID payload MUST be parsed successfully");
     assert_eq!(parsed.kind, id::ID_FQDN);
     assert_eq!(parsed.data, fqdn_str);
 }
@@ -86,7 +86,7 @@ fn rfc7296_sec3_5_valid_rfc822_id_parsing() {
     body.extend_from_slice(&[id::ID_RFC822_ADDR, 0, 0, 0]);
     body.extend_from_slice(email_bytes);
 
-    let parsed = id::Id::doit(&body).expect("Valid RFC822 ID payload MUST be parsed successfully");
+    let parsed = id::Id::parse(&body).expect("Valid RFC822 ID payload MUST be parsed successfully");
     assert_eq!(parsed.kind, id::ID_RFC822_ADDR);
     assert_eq!(parsed.data, email_bytes);
 }
@@ -99,7 +99,7 @@ fn rfc7296_sec3_5_valid_der_asn1_dn_id_parsing() {
     body.extend_from_slice(&[id::ID_DER_ASN1_DN, 0, 0, 0]);
     body.extend_from_slice(&der_dn);
 
-    let parsed = id::Id::doit(&body).expect("Valid DER ASN1 DN ID payload MUST be parsed successfully");
+    let parsed = id::Id::parse(&body).expect("Valid DER ASN1 DN ID payload MUST be parsed successfully");
     assert_eq!(parsed.kind, id::ID_DER_ASN1_DN);
     assert_eq!(parsed.data, &der_dn);
 }
@@ -112,7 +112,7 @@ fn rfc7296_sec3_5_valid_key_id_parsing() {
     body.extend_from_slice(&[id::ID_KEY_ID, 0, 0, 0]);
     body.extend_from_slice(&key_id_bytes);
 
-    let parsed = id::Id::doit(&body).expect("Valid KEY_ID payload MUST be parsed successfully");
+    let parsed = id::Id::parse(&body).expect("Valid KEY_ID payload MUST be parsed successfully");
     assert_eq!(parsed.kind, id::ID_KEY_ID);
     assert_eq!(parsed.data, &key_id_bytes);
 }
@@ -126,7 +126,7 @@ fn rfc7296_sec3_5_reserved_bytes_ignored_on_receipt() {
     body[1..4].copy_from_slice(&[0xFF, 0xAA, 0x55]); // Dirty RESERVED field
     body[4..8].copy_from_slice(&[10, 0, 0, 1]);
 
-    let parsed = id::Id::doit(&body).expect("Non-zero RESERVED bytes MUST be ignored on receipt");
+    let parsed = id::Id::parse(&body).expect("Non-zero RESERVED bytes MUST be ignored on receipt");
     assert_eq!(parsed.kind, id::ID_IPV4_ADDR);
     assert_eq!(parsed.data, &[10, 0, 0, 1]);
 }
@@ -135,7 +135,7 @@ fn rfc7296_sec3_5_reserved_bytes_ignored_on_receipt() {
 fn rfc7296_sec3_5_empty_body_rejection() {
     // RFC 7296, Section 3.5: Empty ID payload body MUST be rejected.
     let empty = [];
-    let err = id::Id::doit(&empty).expect_err("Empty ID body MUST be rejected");
+    let err = id::Id::parse(&empty).expect_err("Empty ID body MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -143,7 +143,7 @@ fn rfc7296_sec3_5_empty_body_rejection() {
 fn rfc7296_sec3_5_truncated_header_1_byte() {
     // RFC 7296, Section 3.5: Body shorter than 4-octet fixed header MUST be rejected.
     let body = [id::ID_IPV4_ADDR];
-    let err = id::Id::doit(&body).expect_err("1-byte truncated ID body MUST be rejected");
+    let err = id::Id::parse(&body).expect_err("1-byte truncated ID body MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -151,7 +151,7 @@ fn rfc7296_sec3_5_truncated_header_1_byte() {
 fn rfc7296_sec3_5_truncated_header_2_bytes() {
     // RFC 7296, Section 3.5: Body with 2 octets MUST be rejected.
     let body = [id::ID_IPV4_ADDR, 0x00];
-    let err = id::Id::doit(&body).expect_err("2-byte truncated ID body MUST be rejected");
+    let err = id::Id::parse(&body).expect_err("2-byte truncated ID body MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -159,7 +159,7 @@ fn rfc7296_sec3_5_truncated_header_2_bytes() {
 fn rfc7296_sec3_5_truncated_header_3_bytes() {
     // RFC 7296, Section 3.5: Body with 3 octets MUST be rejected.
     let body = [id::ID_IPV4_ADDR, 0x00, 0x00];
-    let err = id::Id::doit(&body).expect_err("3-byte truncated ID body MUST be rejected");
+    let err = id::Id::parse(&body).expect_err("3-byte truncated ID body MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -167,7 +167,7 @@ fn rfc7296_sec3_5_truncated_header_3_bytes() {
 fn rfc7296_sec3_5_exact_4_bytes_no_data_rejection() {
     // RFC 7296, Section 3.5: ID payload containing only the 4-octet fixed header with 0 octets Identification Data MUST be rejected.
     let body = [id::ID_IPV4_ADDR, 0x00, 0x00, 0x00];
-    let err = id::Id::doit(&body).expect_err("ID payload body with 0 octets Identification Data MUST be rejected");
+    let err = id::Id::parse(&body).expect_err("ID payload body with 0 octets Identification Data MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -175,7 +175,7 @@ fn rfc7296_sec3_5_exact_4_bytes_no_data_rejection() {
 fn rfc7296_sec3_5_ipv4_wrong_length_3_bytes() {
     // RFC 7296, Section 3.5: ID_IPV4_ADDR requires exactly 4 octets. 3 octets MUST be rejected.
     let body = [id::ID_IPV4_ADDR, 0, 0, 0, 192, 168, 1];
-    let err = id::Id::doit(&body).expect_err("IPv4 ID with 3 octets data MUST be rejected");
+    let err = id::Id::parse(&body).expect_err("IPv4 ID with 3 octets data MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -183,7 +183,7 @@ fn rfc7296_sec3_5_ipv4_wrong_length_3_bytes() {
 fn rfc7296_sec3_5_ipv4_wrong_length_5_bytes() {
     // RFC 7296, Section 3.5: ID_IPV4_ADDR requires exactly 4 octets. 5 octets MUST be rejected.
     let body = [id::ID_IPV4_ADDR, 0, 0, 0, 192, 168, 1, 1, 1];
-    let err = id::Id::doit(&body).expect_err("IPv4 ID with 5 octets data MUST be rejected");
+    let err = id::Id::parse(&body).expect_err("IPv4 ID with 5 octets data MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -194,7 +194,7 @@ fn rfc7296_sec3_5_ipv6_wrong_length_15_bytes() {
     body.extend_from_slice(&[id::ID_IPV6_ADDR, 0, 0, 0]);
     body.extend_from_slice(&[0x20; 15]);
 
-    let err = id::Id::doit(&body).expect_err("IPv6 ID with 15 octets data MUST be rejected");
+    let err = id::Id::parse(&body).expect_err("IPv6 ID with 15 octets data MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -205,7 +205,7 @@ fn rfc7296_sec3_5_ipv6_wrong_length_17_bytes() {
     body.extend_from_slice(&[id::ID_IPV6_ADDR, 0, 0, 0]);
     body.extend_from_slice(&[0x20; 17]);
 
-    let err = id::Id::doit(&body).expect_err("IPv6 ID with 17 octets data MUST be rejected");
+    let err = id::Id::parse(&body).expect_err("IPv6 ID with 17 octets data MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -217,7 +217,7 @@ fn rfc7296_sec3_5_fqdn_null_terminator_rejection() {
     body.extend_from_slice(&[id::ID_FQDN, 0, 0, 0]);
     body.extend_from_slice(b"example.com\0");
 
-    let err = id::Id::doit(&body).expect_err("FQDN containing a NUL terminator MUST be rejected per RFC 7296 Section 3.5");
+    let err = id::Id::parse(&body).expect_err("FQDN containing a NUL terminator MUST be rejected per RFC 7296 Section 3.5");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -229,7 +229,7 @@ fn rfc7296_sec3_5_fqdn_cr_terminator_rejection() {
     body.extend_from_slice(&[id::ID_FQDN, 0, 0, 0]);
     body.extend_from_slice(b"example.com\r");
 
-    let err = id::Id::doit(&body).expect_err("FQDN containing a CR terminator MUST be rejected per RFC 7296 Section 3.5");
+    let err = id::Id::parse(&body).expect_err("FQDN containing a CR terminator MUST be rejected per RFC 7296 Section 3.5");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -241,7 +241,7 @@ fn rfc7296_sec3_5_fqdn_lf_terminator_rejection() {
     body.extend_from_slice(&[id::ID_FQDN, 0, 0, 0]);
     body.extend_from_slice(b"example.com\n");
 
-    let err = id::Id::doit(&body).expect_err("FQDN containing an LF terminator MUST be rejected per RFC 7296 Section 3.5");
+    let err = id::Id::parse(&body).expect_err("FQDN containing an LF terminator MUST be rejected per RFC 7296 Section 3.5");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -253,7 +253,7 @@ fn rfc7296_sec3_5_rfc822_null_terminator_rejection() {
     body.extend_from_slice(&[id::ID_RFC822_ADDR, 0, 0, 0]);
     body.extend_from_slice(b"user@example.com\0");
 
-    let err = id::Id::doit(&body).expect_err("RFC822 address containing a NUL terminator MUST be rejected per RFC 7296 Section 3.5");
+    let err = id::Id::parse(&body).expect_err("RFC822 address containing a NUL terminator MUST be rejected per RFC 7296 Section 3.5");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -265,7 +265,7 @@ fn rfc7296_sec3_5_rfc822_cr_terminator_rejection() {
     body.extend_from_slice(&[id::ID_RFC822_ADDR, 0, 0, 0]);
     body.extend_from_slice(b"user@example.com\r");
 
-    let err = id::Id::doit(&body).expect_err("RFC822 address containing a CR terminator MUST be rejected per RFC 7296 Section 3.5");
+    let err = id::Id::parse(&body).expect_err("RFC822 address containing a CR terminator MUST be rejected per RFC 7296 Section 3.5");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -277,7 +277,7 @@ fn rfc7296_sec3_5_rfc822_lf_terminator_rejection() {
     body.extend_from_slice(&[id::ID_RFC822_ADDR, 0, 0, 0]);
     body.extend_from_slice(b"user@example.com\n");
 
-    let err = id::Id::doit(&body).expect_err("RFC822 address containing an LF terminator MUST be rejected per RFC 7296 Section 3.5");
+    let err = id::Id::parse(&body).expect_err("RFC822 address containing an LF terminator MUST be rejected per RFC 7296 Section 3.5");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -520,7 +520,7 @@ fn rfc7296_sec3_5_write_and_parse_roundtrip_ipv4() {
     let mut buf = [0u8; 32];
     let len = orig_id.write(&mut buf).expect("Write MUST succeed");
 
-    let parsed_id = id::Id::doit(&buf[..len]).expect("Parse written buffer MUST succeed");
+    let parsed_id = id::Id::parse(&buf[..len]).expect("Parse written buffer MUST succeed");
     assert_eq!(parsed_id.kind, orig_id.kind);
     assert_eq!(parsed_id.data, orig_id.data);
 }
@@ -540,7 +540,7 @@ fn rfc7296_sec3_5_write_and_parse_roundtrip_ipv6() {
     let mut buf = [0u8; 32];
     let len = orig_id.write(&mut buf).expect("Write MUST succeed");
 
-    let parsed_id = id::Id::doit(&buf[..len]).expect("Parse written buffer MUST succeed");
+    let parsed_id = id::Id::parse(&buf[..len]).expect("Parse written buffer MUST succeed");
     assert_eq!(parsed_id.kind, orig_id.kind);
     assert_eq!(parsed_id.data, orig_id.data);
 }
@@ -556,7 +556,7 @@ fn rfc7296_sec3_5_write_and_parse_roundtrip_fqdn() {
     let mut buf = [0u8; 64];
     let len = orig_id.write(&mut buf).expect("Write MUST succeed");
 
-    let parsed_id = id::Id::doit(&buf[..len]).expect("Parse written buffer MUST succeed");
+    let parsed_id = id::Id::parse(&buf[..len]).expect("Parse written buffer MUST succeed");
     assert_eq!(parsed_id.kind, orig_id.kind);
     assert_eq!(parsed_id.data, orig_id.data);
 }
@@ -572,7 +572,7 @@ fn rfc7296_sec3_5_write_and_parse_roundtrip_rfc822() {
     let mut buf = [0u8; 64];
     let len = orig_id.write(&mut buf).expect("Write MUST succeed");
 
-    let parsed_id = id::Id::doit(&buf[..len]).expect("Parse written buffer MUST succeed");
+    let parsed_id = id::Id::parse(&buf[..len]).expect("Parse written buffer MUST succeed");
     assert_eq!(parsed_id.kind, orig_id.kind);
     assert_eq!(parsed_id.data, orig_id.data);
 }
@@ -589,7 +589,7 @@ fn rfc7296_sec3_5_write_and_parse_roundtrip_der_asn1_dn() {
     let mut buf = [0u8; 64];
     let len = orig_id.write(&mut buf).expect("Write MUST succeed");
 
-    let parsed_id = id::Id::doit(&buf[..len]).expect("Parse written buffer MUST succeed");
+    let parsed_id = id::Id::parse(&buf[..len]).expect("Parse written buffer MUST succeed");
     assert_eq!(parsed_id.kind, orig_id.kind);
     assert_eq!(parsed_id.data, orig_id.data);
 }
@@ -606,7 +606,7 @@ fn rfc7296_sec3_5_write_and_parse_roundtrip_key_id() {
     let mut buf = [0u8; 32];
     let len = orig_id.write(&mut buf).expect("Write MUST succeed");
 
-    let parsed_id = id::Id::doit(&buf[..len]).expect("Parse written buffer MUST succeed");
+    let parsed_id = id::Id::parse(&buf[..len]).expect("Parse written buffer MUST succeed");
     assert_eq!(parsed_id.kind, orig_id.kind);
     assert_eq!(parsed_id.data, orig_id.data);
 }

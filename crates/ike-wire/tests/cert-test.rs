@@ -86,7 +86,7 @@ fn rfc7296_sec3_6_valid_cert_payload_parsing_x509() {
     body.push(4); // Encoding: X.509 Certificate - Signature (4)
     body.extend_from_slice(&cert_data);
 
-    let parsed = cert::Cert::doit(&body).expect("Valid CERT body MUST be parsed successfully");
+    let parsed = cert::Cert::parse(&body).expect("Valid CERT body MUST be parsed successfully");
     assert_eq!(parsed.encoding, 4);
     assert_eq!(parsed.data, &cert_data);
 }
@@ -99,7 +99,7 @@ fn rfc7296_sec3_6_valid_cert_payload_parsing_crl() {
     body.push(6); // Encoding: CRL (6)
     body.extend_from_slice(&crl_data);
 
-    let parsed = cert::Cert::doit(&body).expect("Valid CERT body with CRL encoding MUST be parsed successfully");
+    let parsed = cert::Cert::parse(&body).expect("Valid CERT body with CRL encoding MUST be parsed successfully");
     assert_eq!(parsed.encoding, 6);
     assert_eq!(parsed.data, &crl_data);
 }
@@ -108,7 +108,7 @@ fn rfc7296_sec3_6_valid_cert_payload_parsing_crl() {
 fn rfc7296_sec3_6_cert_empty_body_rejection() {
     // RFC 7296, Section 3.6: Empty CERT body MUST return Error::Malformed
     let empty = [];
-    let err = cert::Cert::doit(&empty).expect_err("Empty CERT body MUST be rejected");
+    let err = cert::Cert::parse(&empty).expect_err("Empty CERT body MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -116,7 +116,7 @@ fn rfc7296_sec3_6_cert_empty_body_rejection() {
 fn rfc7296_sec3_6_cert_empty_data_rejection() {
     // RFC 7296, Section 3.6: CERT body containing only 1 octet (encoding) without Certificate Data MUST be rejected
     let body = [4]; // Encoding = 4, data = empty
-    let err = cert::Cert::doit(&body).expect_err("CERT body with empty Certificate Data MUST be rejected");
+    let err = cert::Cert::parse(&body).expect_err("CERT body with empty Certificate Data MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -149,7 +149,7 @@ fn rfc7296_sec3_6_cert_write_and_parse_roundtrip() {
     let mut buf = [0u8; 16];
     let len = orig_cert.write(&mut buf).expect("Write MUST succeed");
 
-    let parsed_cert = cert::Cert::doit(&buf[..len]).expect("Parse of serialized buffer MUST succeed");
+    let parsed_cert = cert::Cert::parse(&buf[..len]).expect("Parse of serialized buffer MUST succeed");
     assert_eq!(parsed_cert.encoding, orig_cert.encoding);
     assert_eq!(parsed_cert.data, orig_cert.data);
 }
@@ -187,7 +187,7 @@ fn rfc7296_sec3_6_cert_write_buffer_too_small() {
 fn rfc7296_sec3_7_valid_certreq_empty_authorities_x509() {
     // RFC 7296, Section 3.7: "This field MAY be empty (zero octets), indicating that any authority is acceptable."
     let body = [4]; // Encoding = X.509 Certificate - Signature (4), Authorities = empty
-    let parsed = cert::CertRequest::doit(&body).expect("CERTREQ with empty authorities MUST be parsed successfully");
+    let parsed = cert::CertRequest::parse(&body).expect("CERTREQ with empty authorities MUST be parsed successfully");
 
     assert_eq!(parsed.encoding, 4);
     assert!(parsed.authorities.is_empty());
@@ -201,7 +201,7 @@ fn rfc7296_sec3_7_valid_certreq_single_authority_x509() {
     body.push(4); // Encoding: X.509 Certificate - Signature (4)
     body.extend_from_slice(&auth_hash);
 
-    let parsed = cert::CertRequest::doit(&body).expect("Valid CERTREQ with 1 authority hash MUST be parsed successfully");
+    let parsed = cert::CertRequest::parse(&body).expect("Valid CERTREQ with 1 authority hash MUST be parsed successfully");
     assert_eq!(parsed.encoding, 4);
     assert_eq!(parsed.authorities, &auth_hash);
 }
@@ -214,7 +214,7 @@ fn rfc7296_sec3_7_valid_certreq_multiple_authorities_x509() {
     body.push(4);
     body.extend_from_slice(&auth_hashes);
 
-    let parsed = cert::CertRequest::doit(&body).expect("Valid CERTREQ with 2 authority hashes MUST be parsed successfully");
+    let parsed = cert::CertRequest::parse(&body).expect("Valid CERTREQ with 2 authority hashes MUST be parsed successfully");
     assert_eq!(parsed.encoding, 4);
     assert_eq!(parsed.authorities, &auth_hashes);
 }
@@ -227,7 +227,7 @@ fn rfc7296_sec3_7_valid_certreq_authority_hash_and_url() {
     body.push(11); // Encoding 11: Hash and URL of X.509 certificate
     body.extend_from_slice(&auth_hash);
 
-    let parsed = cert::CertRequest::doit(&body).expect("Valid CERTREQ with encoding 11 MUST be parsed successfully");
+    let parsed = cert::CertRequest::parse(&body).expect("Valid CERTREQ with encoding 11 MUST be parsed successfully");
     assert_eq!(parsed.encoding, 11);
     assert_eq!(parsed.authorities, &auth_hash);
 }
@@ -240,7 +240,7 @@ fn rfc7296_sec3_7_valid_certreq_authority_hash_and_url_bundle() {
     body.push(12); // Encoding 12: Hash and URL of X.509 certificate bundle
     body.extend_from_slice(&auth_hash);
 
-    let parsed = cert::CertRequest::doit(&body).expect("Valid CERTREQ with encoding 12 MUST be parsed successfully");
+    let parsed = cert::CertRequest::parse(&body).expect("Valid CERTREQ with encoding 12 MUST be parsed successfully");
     assert_eq!(parsed.encoding, 12);
     assert_eq!(parsed.authorities, &auth_hash);
 }
@@ -254,7 +254,7 @@ fn rfc7296_sec3_7_valid_certreq_non_x509_arbitrary_authority_len() {
     body.push(2); // Encoding: PGP Certificate (2)
     body.extend_from_slice(&arbitrary_auth);
 
-    let parsed = cert::CertRequest::doit(&body).expect("Non-X.509 CERTREQ with arbitrary authority length MUST be parsed successfully");
+    let parsed = cert::CertRequest::parse(&body).expect("Non-X.509 CERTREQ with arbitrary authority length MUST be parsed successfully");
     assert_eq!(parsed.encoding, 2);
     assert_eq!(parsed.authorities, &arbitrary_auth);
 }
@@ -267,7 +267,7 @@ fn rfc7296_sec3_7_valid_certreq_wap_digital_cert_arbitrary_authority_len() {
     body.push(13); // Encoding 13: WAP Digital Certificate (non-X.509 per RFC 7296)
     body.extend_from_slice(&arbitrary_auth);
 
-    let parsed = cert::CertRequest::doit(&body).expect("Non-X.509 CERTREQ with encoding 13 MUST be parsed successfully with any authority length");
+    let parsed = cert::CertRequest::parse(&body).expect("Non-X.509 CERTREQ with encoding 13 MUST be parsed successfully with any authority length");
     assert_eq!(parsed.encoding, 13);
     assert_eq!(parsed.authorities, &arbitrary_auth);
 }
@@ -276,7 +276,7 @@ fn rfc7296_sec3_7_valid_certreq_wap_digital_cert_arbitrary_authority_len() {
 fn rfc7296_sec3_7_certreq_empty_body_rejection() {
     // RFC 7296, Section 3.7: Empty CERTREQ body MUST return Error::Malformed
     let empty = [];
-    let err = cert::CertRequest::doit(&empty).expect_err("Empty CERTREQ body MUST be rejected");
+    let err = cert::CertRequest::parse(&empty).expect_err("Empty CERTREQ body MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -289,7 +289,7 @@ fn rfc7296_sec3_7_certreq_x509_invalid_authority_len_truncated() {
     body.push(4);
     body.extend_from_slice(&invalid_auth);
 
-    let err = cert::CertRequest::doit(&body).expect_err("X.509 CERTREQ with 10 octets authority length MUST be rejected");
+    let err = cert::CertRequest::parse(&body).expect_err("X.509 CERTREQ with 10 octets authority length MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -302,7 +302,7 @@ fn rfc7296_sec3_7_certreq_x509_invalid_authority_len_excess() {
     body.push(4);
     body.extend_from_slice(&invalid_auth);
 
-    let err = cert::CertRequest::doit(&body).expect_err("X.509 CERTREQ with 25 octets authority length MUST be rejected");
+    let err = cert::CertRequest::parse(&body).expect_err("X.509 CERTREQ with 25 octets authority length MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -315,7 +315,7 @@ fn rfc7296_sec3_7_certreq_hash_and_url_invalid_authority_len() {
     body.push(11); // Encoding 11: Hash and URL of X.509 certificate
     body.extend_from_slice(&invalid_auth);
 
-    let err = cert::CertRequest::doit(&body).expect_err("X.509 Hash and URL CERTREQ (encoding 11) with invalid authority length MUST be rejected");
+    let err = cert::CertRequest::parse(&body).expect_err("X.509 Hash and URL CERTREQ (encoding 11) with invalid authority length MUST be rejected");
     assert_eq!(err, Error::Malformed);
 }
 
@@ -348,7 +348,7 @@ fn rfc7296_sec3_7_certreq_write_and_parse_roundtrip() {
     let mut buf = [0u8; 32];
     let len = orig_req.write(&mut buf).expect("Write MUST succeed");
 
-    let parsed_req = cert::CertRequest::doit(&buf[..len]).expect("Parse of serialized CERTREQ buffer MUST succeed");
+    let parsed_req = cert::CertRequest::parse(&buf[..len]).expect("Parse of serialized CERTREQ buffer MUST succeed");
     assert_eq!(parsed_req.encoding, orig_req.encoding);
     assert_eq!(parsed_req.authorities, orig_req.authorities);
 }

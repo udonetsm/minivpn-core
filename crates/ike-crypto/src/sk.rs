@@ -400,3 +400,43 @@ fn gcm_open<C: AeadInOut<NonceSize = U12>>(
         )
         .map_err(|_| Error::Integrity)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc7296_sec3_14_unit_sk_alg_constants() {
+        // RFC 7296, Section 3.14 & RFC 5282: Verify internal constants
+        assert_eq!(ENCR_AES_CBC, 12);
+        assert_eq!(ENCR_AES_GCM_16, 20);
+        assert_eq!(AUTH_SHA1_96, 2);
+        assert_eq!(AUTH_SHA256_128, 12);
+        assert_eq!(BLOCK_LEN, 16);
+        assert_eq!(SALT_LEN, 4);
+        assert_eq!(GCM_IV_LEN, 8);
+        assert_eq!(GCM_ICV_LEN, 16);
+    }
+
+    #[test]
+    fn rfc7296_sec3_14_unit_sk_alg_layout() {
+        // RFC 7296, Section 3.14: SkAlg layout validation and error paths
+        let alg = SkAlg::from_ids(12, 128, 12).unwrap();
+        // Valid layout
+        let len = 4 + 16 + 32 + 16; // head + iv + data(32) + icv(16)
+        let layout = alg.layout(len, 4);
+        assert!(layout.is_ok());
+
+        // Invalid layout: message too short
+        assert_eq!(alg.layout(10, 4), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn rfc5282_sec4_unit_nonce_generation() {
+        // RFC 5282, Section 4: Nonce concatenation from salt and IV
+        let salt = [0x01, 0x02, 0x03, 0x04];
+        let iv = [0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c];
+        let combined = nonce(&salt, &iv);
+        assert_eq!(combined, [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c]);
+    }
+}

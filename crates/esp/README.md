@@ -14,11 +14,11 @@ use esp::{Builtin, Inbound, Open, Outbound, Seal};
 let out = Builtin::new(encr, key_bits, integ, &keymat_out)?;
 let mut tx = Outbound::new(spi_out, false, out)?;
 let mut packet = vec![0; tx.packet_len(payload.len())?];
-let len = tx.doit(next_header, payload, &mut packet)?;
+let len = tx.seal(next_header, payload, &mut packet)?;
 
 let input = Builtin::new(encr, key_bits, integ, &keymat_in)?;
 let mut rx = Inbound::new(spi_in, false, input)?;
-if let Some(opened) = rx.doit(&mut received)? {
+if let Some(opened) = rx.open(&mut received)? {
     // Tunnel mode: drops TFC padding.
     let ip = opened.inner_packet()?;
 }

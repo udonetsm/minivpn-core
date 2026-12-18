@@ -138,7 +138,7 @@ pub struct Proposal<'a> {
 impl<'a> Proposals<'a> {
     /// `body` is the SA body without the generic header. At least one
     /// proposal is required (RFC 7296, section 3.3).
-    pub fn doit(body: &'a [u8]) -> Self {
+    pub fn parse(body: &'a [u8]) -> Self {
         Proposals {
             rest: body,
             more: true,

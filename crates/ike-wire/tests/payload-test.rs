@@ -12,7 +12,7 @@ fn rfc7296_sec3_2_single_payload_parsing() {
     body[2..4].copy_from_slice(&8u16.to_be_bytes()); // Payload Length: 8
     body[4..8].copy_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd]); // Data
 
-    let mut payloads = Payloads::doit(33, &body);
+    let mut payloads = Payloads::parse(33, &body);
     let item = payloads.next().expect("Payload iterator MUST yield first item").expect("Parsing MUST succeed");
 
     assert_eq!(item.kind, 33);
@@ -37,7 +37,7 @@ fn rfc7296_sec3_2_payload_chain_parsing() {
     // Payload 3: Nonce (40), Next = 0, Length = 5
     buf.extend_from_slice(&[0, 0x00, 0x00, 0x05, 0x99]);
 
-    let mut payloads = Payloads::doit(33, &buf);
+    let mut payloads = Payloads::parse(33, &buf);
 
     let p1 = payloads.next().unwrap().unwrap();
     assert_eq!(p1.kind, 33);
@@ -66,7 +66,7 @@ fn rfc7296_sec3_2_critical_bit_extraction() {
     body[2..4].copy_from_slice(&6u16.to_be_bytes()); // Length: 6
     body[4..6].copy_from_slice(&[0x12, 0x34]);
 
-    let mut payloads = Payloads::doit(33, &body);
+    let mut payloads = Payloads::parse(33, &body);
     let item = payloads.next().unwrap().unwrap();
 
     assert!(item.critical, "Critical bit MUST be extracted as true when 0x80 is set");
@@ -81,7 +81,7 @@ fn rfc7296_sec3_2_reserved_bits_ignored_on_receipt() {
     body[2..4].copy_from_slice(&6u16.to_be_bytes());
     body[4..6].copy_from_slice(&[0xaa, 0xbb]);
 
-    let mut payloads = Payloads::doit(33, &body);
+    let mut payloads = Payloads::parse(33, &body);
     let item = payloads.next().unwrap().unwrap();
 
     assert!(item.critical, "Critical bit MUST be extracted despite reserved bits being set");
@@ -99,7 +99,7 @@ fn rfc7296_sec2_5_unknown_non_critical_payload_skipped() {
     // Payload 2: KE (34), Critical = false, Next = 0, Length = 5
     buf.extend_from_slice(&[0, 0x00, 0x00, 0x05, 0x77]);
 
-    let mut payloads = Payloads::doit(99, &buf);
+    let mut payloads = Payloads::parse(99, &buf);
 
     // Iteration MUST skip unknown non-critical payload 99 and yield KE (34)
     let p = payloads.next().unwrap().unwrap();
@@ -119,7 +119,7 @@ fn rfc7296_sec2_5_unknown_critical_payload_rejection() {
     body[2..4].copy_from_slice(&6u16.to_be_bytes());
     body[4..6].copy_from_slice(&[0x11, 0x22]);
 
-    let mut payloads = Payloads::doit(99, &body);
+    let mut payloads = Payloads::parse(99, &body);
     let err = payloads.next().unwrap().expect_err("Unknown critical payload MUST be rejected");
 
     assert_eq!(err, Error::UnsupportedCritical(99));
@@ -134,7 +134,7 @@ fn rfc7296_sec3_14_sk_payload_ends_chain() {
     body[2..4].copy_from_slice(&8u16.to_be_bytes());
     body[4..8].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
 
-    let mut payloads = Payloads::doit(SK, &body);
+    let mut payloads = Payloads::parse(SK, &body);
 
     let sk = payloads.next().unwrap().unwrap();
     assert_eq!(sk.kind, SK);
@@ -149,7 +149,7 @@ fn rfc7296_sec3_14_sk_payload_ends_chain() {
 fn rfc7296_sec3_2_truncated_payload_header_rejection() {
     // RFC 7296, Section 3.2: Payload header shorter than GENERIC_LEN (4 octets) MUST return Error::Malformed
     let truncated_body = [0u8; 3];
-    let mut payloads = Payloads::doit(33, &truncated_body);
+    let mut payloads = Payloads::parse(33, &truncated_body);
 
     let err = payloads.next().unwrap().expect_err("Truncated generic payload header MUST return Error::Malformed");
     assert_eq!(err, Error::Malformed);
@@ -163,7 +163,7 @@ fn rfc7296_sec3_2_payload_length_smaller_than_header_len() {
     body[1] = 0;
     body[2..4].copy_from_slice(&3u16.to_be_bytes()); // Length 3 (< 4)
 
-    let mut payloads = Payloads::doit(33, &body);
+    let mut payloads = Payloads::parse(33, &body);
     let err = payloads.next().unwrap().expect_err("Payload length < 4 MUST return Error::Malformed");
     assert_eq!(err, Error::Malformed);
 }
@@ -176,7 +176,7 @@ fn rfc7296_sec3_2_payload_length_exceeds_buffer() {
     body[1] = 0;
     body[2..4].copy_from_slice(&50u16.to_be_bytes()); // Claims 50 octets, actual buffer is 6
 
-    let mut payloads = Payloads::doit(33, &body);
+    let mut payloads = Payloads::parse(33, &body);
     let err = payloads.next().unwrap().expect_err("Payload length exceeding buffer size MUST return Error::Malformed");
     assert_eq!(err, Error::Malformed);
 }
@@ -192,7 +192,7 @@ fn rfc7296_sec3_2_trailing_bytes_after_chain_end() {
     // Extra trailing unparsed garbage bytes after chain end
     buf.extend_from_slice(&[0xfe, 0xed]);
 
-    let mut payloads = Payloads::doit(33, &buf);
+    let mut payloads = Payloads::parse(33, &buf);
 
     // First payload parses OK
     let p = payloads.next().unwrap().unwrap();
@@ -207,7 +207,7 @@ fn rfc7296_sec3_2_trailing_bytes_after_chain_end() {
 #[test]
 fn rfc7296_sec3_2_empty_body_zero_first_payload() {
     // RFC 7296, Section 3.2: If first payload is 0 and body is empty, iterator returns None
-    let mut payloads = Payloads::doit(0, &[]);
+    let mut payloads = Payloads::parse(0, &[]);
     assert!(payloads.next().is_none());
 }
 
@@ -215,7 +215,7 @@ fn rfc7296_sec3_2_empty_body_zero_first_payload() {
 fn rfc7296_sec3_2_non_empty_body_zero_first_payload() {
     // RFC 7296, Section 3.2: If first payload is 0 but body is non-empty, iterator MUST return Error::Malformed
     let body = [1u8, 2, 3, 4];
-    let mut payloads = Payloads::doit(0, &body);
+    let mut payloads = Payloads::parse(0, &body);
 
     let err = payloads.next().unwrap().expect_err("Non-empty body with first payload 0 MUST return Error::Malformed");
     assert_eq!(err, Error::Malformed);

@@ -78,7 +78,7 @@ impl<'a> Packet<'a> {
     ///
     /// MS-Length may be shorter than the data (padding is dropped); a Response
     /// OpCode or an unknown one is `Malformed`.
-    pub fn doit(type_data: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(type_data: &'a [u8]) -> Result<Self, Error> {
         let [op, id, hi, lo, ..] = *type_data else {
             return Err(Error::Malformed);
         };
@@ -136,7 +136,7 @@ pub struct Session {
 impl Session {
     /// Answers a Challenge (RFC 2759, section 8.1): computes the NT-Response
     /// and the MSK. `peer_challenge` must be 16 fresh random octets.
-    pub fn doit(
+    pub fn parse(
         credentials: &Credentials,
         auth_challenge: [u8; CHALLENGE_LEN],
         peer_challenge: [u8; CHALLENGE_LEN],
@@ -257,4 +257,156 @@ fn start_key(master: &[u8], magic: &[u8]) -> [u8; 16] {
     let mut out = [0u8; 16];
     out.copy_from_slice(&digest[..16]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // RFC 2759, Sections 4-7: Private Protocol Constants
+    #[test]
+    fn rfc2759_sec4_to_7_private_constants() {
+        assert_eq!(OP_CHALLENGE, 1);
+        assert_eq!(OP_RESPONSE, 2);
+        assert_eq!(OP_SUCCESS, 3);
+        assert_eq!(OP_FAILURE, 4);
+        assert_eq!(HEAD_LEN, 4);
+        assert_eq!(CHALLENGE_LEN, 16);
+        assert_eq!(NT_RESPONSE_LEN, 24);
+        assert_eq!(RESPONSE_VALUE_LEN, 49);
+        assert_eq!(AUTH_RESPONSE_LEN, 42);
+    }
+
+    // RFC 2759 Section 8.7 & RFC 3079 Section 3.4: Private Magic Constants
+    #[test]
+    fn rfc2759_sec8_7_magic_constants() {
+        assert_eq!(MAGIC1, b"Magic server to client signing constant");
+        assert_eq!(MAGIC2, b"Pad to make it do more than one iteration");
+        assert_eq!(MPPE_MASTER, b"This is the MPPE Master Key");
+        assert_eq!(
+            SEND_CLIENT,
+            b"On the client side, this is the send key; on the server side, it is the receive key."
+        );
+        assert_eq!(
+            RECV_CLIENT,
+            b"On the client side, this is the receive key; on the server side, it is the send key."
+        );
+    }
+
+    // RFC 2759 Section 8.2: ChallengeHash() using RFC 2759 Section 9.2 test vector
+    #[test]
+    fn rfc2759_sec8_2_challenge_hash_rfc_vector() {
+        let auth_challenge = [0x5b, 0x5d, 0x7c, 0x7d, 0x7b, 0x3f, 0x2f, 0x3e, 0x3c, 0x2c, 0x60, 0x21, 0x32, 0x26, 0x26, 0x28];
+        let peer_challenge = [0x21, 0x40, 0x23, 0x24, 0x25, 0x5e, 0x26, 0x2a, 0x28, 0x29, 0x5f, 0x2b, 0x3a, 0x33, 0x7c, 0x7e];
+        let username = b"User";
+
+        let hash = challenge_hash(&peer_challenge, &auth_challenge, username);
+        // RFC 2759 Section 9.2: 8-octet Challenge: D0 2E 43 86 BC E9 12 26
+        let expected = [0xd0, 0x2e, 0x43, 0x86, 0xbc, 0xe9, 0x12, 0x26];
+        assert_eq!(hash, expected);
+    }
+
+    // RFC 2759 Section 8.3: NtPasswordHash() using RFC 2759 Section 9.2 test vector
+    #[test]
+    fn rfc2759_sec8_3_nt_password_hash_rfc_vector() {
+        let password_hash = prim::nt_hash("clientPass");
+        // RFC 2759 Section 9.2: 16-octet PasswordHash: 44 EB BA 8D 53 12 B8 D6 11 47 44 11 F5 69 89 AE
+        let expected = [
+            0x44, 0xeb, 0xba, 0x8d, 0x53, 0x12, 0xb8, 0xd6, 0x11, 0x47, 0x44, 0x11, 0xf5, 0x69, 0x89, 0xae,
+        ];
+        assert_eq!(password_hash, expected);
+    }
+
+    // RFC 2759 Section 8.4: HashNtPasswordHash() using RFC 2759 Section 9.2 test vector
+    #[test]
+    fn rfc2759_sec8_4_hash_nt_password_hash_rfc_vector() {
+        let password_hash = [
+            0x44, 0xeb, 0xba, 0x8d, 0x53, 0x12, 0xb8, 0xd6, 0x11, 0x47, 0x44, 0x11, 0xf5, 0x69, 0x89, 0xae,
+        ];
+        let hash_hash = prim::md4_16(&password_hash);
+        // RFC 2759 Section 9.2: 16-octet PasswordHashHash: 41 C0 0C 58 4B D2 D9 1C 40 17 A2 A1 2F A5 9F 3F
+        let expected = [
+            0x41, 0xc0, 0x0c, 0x58, 0x4b, 0xd2, 0xd9, 0x1c, 0x40, 0x17, 0xa2, 0xa1, 0x2f, 0xa5, 0x9f, 0x3f,
+        ];
+        assert_eq!(hash_hash, expected);
+    }
+
+    // RFC 2759 Section 8.5: ChallengeResponse() / nt_response() using RFC 2759 Section 9.2 test vector
+    #[test]
+    fn rfc2759_sec8_5_nt_response_rfc_vector() {
+        let password_hash = [
+            0x44, 0xeb, 0xba, 0x8d, 0x53, 0x12, 0xb8, 0xd6, 0x11, 0x47, 0x44, 0x11, 0xf5, 0x69, 0x89, 0xae,
+        ];
+        let challenge = [0xd0, 0x2e, 0x43, 0x86, 0xbc, 0xe9, 0x12, 0x26];
+
+        let response = nt_response(&password_hash, &challenge);
+        // RFC 2759 Section 9.2: 24 octet NT-Response: 82 30 9E CD 8D 70 8B 5E A0 8F AA 39 81 CD 83 54 42 33 11 4A 3D 85 D6 DF
+        let expected = [
+            0x82, 0x30, 0x9e, 0xcd, 0x8d, 0x70, 0x8b, 0x5e, 0xa0, 0x8f, 0xaa, 0x39, 0x81, 0xcd, 0x83, 0x54,
+            0x42, 0x33, 0x11, 0x4a, 0x3d, 0x85, 0xd6, 0xdf,
+        ];
+        assert_eq!(response, expected);
+    }
+
+    // RFC 2759 Section 8.7: GenerateAuthenticatorResponse() using RFC 2759 Section 9.2 test vector
+    #[test]
+    fn rfc2759_sec8_7_authenticator_response_rfc_vector() {
+        let password_hash_hash = [
+            0x41, 0xc0, 0x0c, 0x58, 0x4b, 0xd2, 0xd9, 0x1c, 0x40, 0x17, 0xa2, 0xa1, 0x2f, 0xa5, 0x9f, 0x3f,
+        ];
+        let nt_resp = [
+            0x82, 0x30, 0x9e, 0xcd, 0x8d, 0x70, 0x8b, 0x5e, 0xa0, 0x8f, 0xaa, 0x39, 0x81, 0xcd, 0x83, 0x54,
+            0x42, 0x33, 0x11, 0x4a, 0x3d, 0x85, 0xd6, 0xdf,
+        ];
+        let peer_challenge = [0x21, 0x40, 0x23, 0x24, 0x25, 0x5e, 0x26, 0x2a, 0x28, 0x29, 0x5f, 0x2b, 0x3a, 0x33, 0x7c, 0x7e];
+        let auth_challenge = [0x5b, 0x5d, 0x7c, 0x7d, 0x7b, 0x3f, 0x2f, 0x3e, 0x3c, 0x2c, 0x60, 0x21, 0x32, 0x26, 0x26, 0x28];
+        let username = b"User";
+
+        let auth_resp = authenticator_response(
+            &password_hash_hash,
+            &nt_resp,
+            &peer_challenge,
+            &auth_challenge,
+            username,
+        );
+
+        // RFC 2759 Section 9.2: "S=407A5589115FD0D6209F510FE9C04566932CDA56"
+        let expected = b"S=407A5589115FD0D6209F510FE9C04566932CDA56";
+        assert_eq!(&auth_resp, expected);
+    }
+
+    // RFC 3079 Section 3.4: GetAsymmetricStartKey() logic in start_key()
+    #[test]
+    fn rfc3079_sec3_4_start_key_derivation() {
+        let master = [1u8; 16];
+        let key = start_key(&master, SEND_CLIENT);
+        assert_eq!(key.len(), 16);
+        assert_ne!(key, [0u8; 16]);
+    }
+
+    // RFC 3079 Section 3.3 / RFC 7296 Section 2.16: msk() derivation produces 64 octets
+    #[test]
+    fn rfc3079_sec3_3_msk_derivation_function() {
+        let password_hash = [
+            0x44, 0xeb, 0xba, 0x8d, 0x53, 0x12, 0xb8, 0xD6, 0x11, 0x47, 0x44, 0x11, 0xf5, 0x69, 0x89, 0xae,
+        ];
+        let nt_resp = [
+            0x82, 0x30, 0x9e, 0xcd, 0x8d, 0x70, 0x8b, 0x5e, 0xa0, 0x8f, 0xaa, 0x39, 0x81, 0xcd, 0x83, 0x54,
+            0x42, 0x33, 0x11, 0x4a, 0x3d, 0x85, 0xd6, 0xdf,
+        ];
+
+        let msk_key = msk(&password_hash, &nt_resp);
+        assert_eq!(msk_key.len(), 64);
+        assert_ne!(msk_key, [0u8; 64]);
+    }
+
+    // RFC 2759 Section 8.6: DesEncrypt() primitive block test
+    #[test]
+    fn rfc2759_sec8_6_des_block_encryption() {
+        let key = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07];
+        let block = [0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80];
+        let cipher = prim::des_block(&key, &block);
+        assert_eq!(cipher.len(), 8);
+        assert_ne!(cipher, block);
+    }
 }

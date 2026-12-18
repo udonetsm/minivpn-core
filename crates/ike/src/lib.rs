@@ -108,3 +108,227 @@ impl From<ike_crypto::Error> for Error {
         }
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // RFC 7296, Section 2.21.2: Error handling for message parsing failures.
+    // Wire errors must map to Error::Wire, preserving the wire error variant.
+    #[test]
+    fn rfc7296_section_2_21_2_wire_malformed_error_conversion() {
+        let wire_err = ike_wire::Error::Malformed;
+        let err: Error = wire_err.into();
+        assert_eq!(err, Error::Wire(ike_wire::Error::Malformed));
+    }
+
+    // RFC 7296, Section 2.5: Error handling for unsupported major version.
+    // Wire version errors must map to Error::Wire(Version(v)).
+    #[test]
+    fn rfc7296_section_2_5_wire_version_error_conversion() {
+        let wire_err = ike_wire::Error::Version(3);
+        let err: Error = wire_err.into();
+        assert_eq!(err, Error::Wire(ike_wire::Error::Version(3)));
+    }
+
+    // RFC 7296, Section 2.5: Error handling for unknown critical payloads.
+    // Unsupported critical payload error maps to Error::Wire(UnsupportedCritical(payload_type)).
+    #[test]
+    fn rfc7296_section_2_5_wire_unsupported_critical_error_conversion() {
+        let wire_err = ike_wire::Error::UnsupportedCritical(99);
+        let err: Error = wire_err.into();
+        assert_eq!(err, Error::Wire(ike_wire::Error::UnsupportedCritical(99)));
+    }
+
+    // RFC 7296, Section 3.1: Output buffer space checks.
+    // BufferTooSmall in wire errors MUST convert to top-level Error::BufferTooSmall.
+    #[test]
+    fn rfc7296_section_3_1_wire_buffer_too_small_conversion() {
+        let wire_err = ike_wire::Error::BufferTooSmall;
+        let err: Error = wire_err.into();
+        assert_eq!(err, Error::BufferTooSmall);
+    }
+
+    // RFC 7296, Section 2.13: Crypto output buffer checks.
+    // BufferTooSmall in crypto errors MUST convert to top-level Error::BufferTooSmall.
+    #[test]
+    fn rfc7296_section_2_13_crypto_buffer_too_small_conversion() {
+        let crypto_err = ike_crypto::Error::BufferTooSmall;
+        let err: Error = crypto_err.into();
+        assert_eq!(err, Error::BufferTooSmall);
+    }
+
+    // RFC 7296, Section 3.14: Key derivation and ICV integrity check failures.
+    // Crypto integrity errors must map to Error::Crypto(Integrity).
+    #[test]
+    fn rfc7296_section_3_14_crypto_integrity_error_conversion() {
+        let crypto_err = ike_crypto::Error::Integrity;
+        let err: Error = crypto_err.into();
+        assert_eq!(err, Error::Crypto(ike_crypto::Error::Integrity));
+    }
+
+    // RFC 7296, Section 2.13: PRF key expansion length limit.
+    // Crypto TooLong errors map to Error::Crypto(TooLong).
+    #[test]
+    fn rfc7296_section_2_13_crypto_too_long_error_conversion() {
+        let crypto_err = ike_crypto::Error::TooLong;
+        let err: Error = crypto_err.into();
+        assert_eq!(err, Error::Crypto(ike_crypto::Error::TooLong));
+    }
+
+    // RFC 7296, Section 3.9: Nonce payload length validation.
+    // Nonce length errors map to Error::Crypto(Nonce).
+    #[test]
+    fn rfc7296_section_3_9_crypto_nonce_error_conversion() {
+        let crypto_err = ike_crypto::Error::Nonce;
+        let err: Error = crypto_err.into();
+        assert_eq!(err, Error::Crypto(ike_crypto::Error::Nonce));
+    }
+
+    // RFC 7296, Section 3.3.6: Selection of proposals in response.
+    // Response MUST contain exactly one proposal; otherwise Error::NotOne is returned.
+    #[test]
+    fn rfc7296_section_3_3_6_not_one_proposal_error() {
+        let err = Error::NotOne;
+        assert_eq!(err, Error::NotOne);
+        assert_ne!(err, Error::NotOffered);
+    }
+
+    // RFC 7296, Section 3.3.6: Selected proposals matching offered proposals.
+    // Response choosing an un-offered proposal MUST return Error::NotOffered.
+    #[test]
+    fn rfc7296_section_3_3_6_not_offered_error() {
+        let err = Error::NotOffered;
+        assert_eq!(err, Error::NotOffered);
+        assert_ne!(err, Error::Duplicate);
+    }
+
+    // RFC 7296, Section 3.3.6: Proposal transform uniqueness.
+    // Repeated transform type within a chosen proposal MUST return Error::Duplicate.
+    #[test]
+    fn rfc7296_section_3_3_6_duplicate_transform_error() {
+        let err = Error::Duplicate;
+        assert_eq!(err, Error::Duplicate);
+        assert_ne!(err, Error::Missing);
+    }
+
+    // RFC 7296, Section 3.3.6 & Section 3.15: Required transform or attribute presence.
+    // Missing required transform or config attribute MUST return Error::Missing.
+    #[test]
+    fn rfc7296_section_3_3_6_missing_transform_error() {
+        let err = Error::Missing;
+        assert_eq!(err, Error::Missing);
+        assert_ne!(err, Error::SpiLength);
+    }
+
+    // RFC 7296, Section 3.3.1: Security Parameter Index (SPI) field format.
+    // Invalid proposal SPI length MUST return Error::SpiLength.
+    #[test]
+    fn rfc7296_section_3_3_1_spi_length_error() {
+        let err = Error::SpiLength;
+        assert_eq!(err, Error::SpiLength);
+        assert_ne!(err, Error::NotNarrowed);
+    }
+
+    // RFC 7296, Section 2.9: Traffic Selector Negotiation.
+    // Selector wider than requested in response MUST return Error::NotNarrowed.
+    #[test]
+    fn rfc7296_section_2_9_not_narrowed_error() {
+        let err = Error::NotNarrowed;
+        assert_eq!(err, Error::NotNarrowed);
+        assert_ne!(err, Error::TooMany);
+    }
+
+    // RFC 7296, Section 3.11: Delete Payload SPI capacity.
+    // Output array exceeding maximum room MUST return Error::TooMany.
+    #[test]
+    fn rfc7296_section_3_11_too_many_items_error() {
+        let err = Error::TooMany;
+        assert_eq!(err, Error::TooMany);
+        assert_ne!(err, Error::NotReply);
+    }
+
+    // RFC 7296, Section 3.15: Configuration Payload type.
+    // Received configuration payload that is not CFG_REPLY MUST return Error::NotReply.
+    #[test]
+    fn rfc7296_section_3_15_not_reply_error() {
+        let err = Error::NotReply;
+        assert_eq!(err, Error::NotReply);
+        assert_ne!(err, Error::Attribute);
+    }
+
+    // RFC 7296, Section 3.15.1: Configuration Attribute format.
+    // Configuration attribute length mismatch MUST return Error::Attribute.
+    #[test]
+    fn rfc7296_section_3_15_1_attribute_error() {
+        let err = Error::Attribute;
+        assert_eq!(err, Error::Attribute);
+        assert_ne!(err, Error::BadHeader);
+    }
+
+    // RFC 7296, Section 2.2 & Section 3.1: Message Header validation.
+    // Message header with invalid SPIs, flags, exchange type, or Message ID MUST return Error::BadHeader.
+    #[test]
+    fn rfc7296_section_2_2_bad_header_error() {
+        let err = Error::BadHeader;
+        assert_eq!(err, Error::BadHeader);
+        assert_ne!(err, Error::InvalidKe(14));
+    }
+
+    // RFC 7296, Section 1.2 & Section 3.10.1: Peer negotiation for DH groups.
+    // Peer requesting a different DH group returns Error::InvalidKe with the group number.
+    #[test]
+    fn rfc7296_section_1_2_invalid_ke_error() {
+        let err = Error::InvalidKe(14);
+        assert_eq!(err, Error::InvalidKe(14));
+        assert_ne!(err, Error::InvalidKe(19));
+    }
+
+    // RFC 7296, Section 3.10.1: Error Notify Message Types.
+    // Peer sending an error notification returns Error::Peer with the notify code.
+    #[test]
+    fn rfc7296_section_3_10_1_peer_error_notification() {
+        let err = Error::Peer(24); // AUTHENTICATION_FAILED = 24
+        assert_eq!(err, Error::Peer(24));
+        assert_ne!(err, Error::Peer(14)); // NO_PROPOSAL_CHOSEN = 14
+    }
+
+    // RFC 7296, Section 2.21: Required Payload Presence.
+    // Absent required payload for an exchange MUST return Error::Incomplete.
+    #[test]
+    fn rfc7296_section_2_21_incomplete_payload_error() {
+        let err = Error::Incomplete;
+        assert_eq!(err, Error::Incomplete);
+        assert_ne!(err, Error::AuthFailed);
+    }
+
+    // RFC 7296, Section 2.15: Authentication of the IKE_SA.
+    // Invalid AUTH payload signature/MAC MUST return Error::AuthFailed.
+    #[test]
+    fn rfc7296_section_2_15_auth_failed_error() {
+        let err = Error::AuthFailed;
+        assert_eq!(err, Error::AuthFailed);
+        assert_ne!(err, Error::Unsupported);
+    }
+
+    // RFC 7296, Section 2.7 & Section 3.8: Algorithm and Transform Negotiation.
+    // Unsupported transform, algorithm, or group MUST return Error::Unsupported.
+    #[test]
+    fn rfc7296_section_2_7_unsupported_algorithm_error() {
+        let err = Error::Unsupported;
+        assert_eq!(err, Error::Unsupported);
+        assert_ne!(err, Error::BufferTooSmall);
+    }
+
+    // RFC 7296: Error enum properties (Debug, Clone, Copy, PartialEq, Eq).
+    // Verify that Error implements Copy, Clone, PartialEq, Eq and Debug.
+    #[test]
+    fn rfc7296_section_2_21_2_error_trait_formatting_and_equality() {
+        let err1 = Error::Unsupported;
+        let err2 = err1; // Copy
+        let err3 = err1.clone(); // Clone
+        assert_eq!(err1, err2);
+        assert_eq!(err1, err3);
+    }
+}

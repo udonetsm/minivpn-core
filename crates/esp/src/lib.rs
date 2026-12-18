@@ -98,7 +98,7 @@ pub trait Seal {
     fn packet_len(&self, payload_len: usize) -> Result<usize, Error>;
 
     /// Builds an ESP packet in `packet` and returns its length.
-    fn doit(
+    fn seal(
         &mut self,
         next_header: u8,
         payload: &[u8],
@@ -119,7 +119,7 @@ pub struct Opened<'a> {
 pub trait Open {
     /// Verifies and decrypts `packet` in place.
     /// `None` means a dummy packet (RFC 4303, section 2.6).
-    fn doit<'a>(&mut self, packet: &'a mut [u8]) -> Result<Option<Opened<'a>>, Error>;
+    fn open<'a>(&mut self, packet: &'a mut [u8]) -> Result<Option<Opened<'a>>, Error>;
 }
 
 /// Reads the Sequence Number field for an audit log entry
@@ -137,5 +137,43 @@ pub fn spi(packet: &[u8]) -> Option<u32> {
     match packet {
         [a, b, c, d, ..] => Some(u32::from_be_bytes([*a, *b, *c, *d])).filter(|&v| v != 0),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // RFC 4303, section 2.1: SPI is 32-bit at bytes 0..4, network byte order.
+    #[test]
+    fn rfc4303_2_1_spi_unit_reads_big_endian_nonzero() {
+        let packet = [0xde, 0xad, 0xbe, 0xef];
+        assert_eq!(spi(&packet), Some(0xdead_beef));
+    }
+
+    // RFC 4303, section 2.1: SPI value zero MUST NOT be sent on the wire.
+    #[test]
+    fn rfc4303_2_1_spi_unit_rejects_reserved_zero() {
+        assert_eq!(spi(&[0, 0, 0, 0]), None);
+    }
+
+    // RFC 4303, section 2: packet begins with two 4-byte fields.
+    #[test]
+    fn rfc4303_2_1_spi_unit_rejects_short_packet() {
+        assert_eq!(spi(&[0xde, 0xad, 0xbe]), None);
+    }
+
+    // RFC 4303, section 2.2 and Figure 1: Sequence Number is 32-bit at
+    // bytes 4..8, network byte order.
+    #[test]
+    fn rfc4303_2_2_seq_unit_reads_big_endian() {
+        let packet = [0x00, 0x00, 0x00, 0x01, 0xaa, 0xbb, 0xcc, 0xdd];
+        assert_eq!(sequence(&packet), Some(0xaabb_ccdd));
+    }
+
+    // RFC 4303, section 2: packet begins with two 4-byte fields.
+    #[test]
+    fn rfc4303_2_2_seq_unit_rejects_short_packet() {
+        assert_eq!(sequence(&[0x00, 0x00, 0x00, 0x01, 0xaa, 0xbb, 0xcc]), None);
     }
 }

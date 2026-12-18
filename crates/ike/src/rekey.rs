@@ -108,8 +108,8 @@ impl IkeRekey {
                         &offers::ike(&self.spi_i),
                     )?);
                 }
-                ike_wire::ke::PAYLOAD if key.is_none() => key = Some(Ke::doit(payload.data)?),
-                nonce::PAYLOAD if nr.is_none() => nr = Some(nonce::doit(payload.data)?),
+                ike_wire::ke::PAYLOAD if key.is_none() => key = Some(Ke::parse(payload.data)?),
+                nonce::PAYLOAD if nr.is_none() => nr = Some(nonce::parse(payload.data)?),
                 _ => {}
             }
         }
@@ -165,8 +165,8 @@ pub fn respond(
     for payload in request.payloads().flatten() {
         match payload.kind {
             wire_sa::PAYLOAD if sa_body.is_none() => sa_body = Some(payload.data),
-            ike_wire::ke::PAYLOAD if key.is_none() => key = Some(Ke::doit(payload.data)?),
-            nonce::PAYLOAD if ni.is_none() => ni = Some(nonce::doit(payload.data)?),
+            ike_wire::ke::PAYLOAD if key.is_none() => key = Some(Ke::parse(payload.data)?),
+            nonce::PAYLOAD if ni.is_none() => ni = Some(nonce::parse(payload.data)?),
             _ => {}
         }
     }
@@ -274,4 +274,87 @@ pub fn keeps_ours(ours: (&[u8], &[u8]), theirs: (&[u8], &[u8])) -> bool {
     let mine = lower(ours.0, ours.1);
     let other = lower(theirs.0, theirs.1);
     (mine.len(), mine) <= (other.len(), other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::random::Random;
+
+    struct TestRng {
+        counter: u8,
+    }
+
+    impl TestRng {
+        fn new() -> Self {
+            Self { counter: 1 }
+        }
+    }
+
+    impl Random for TestRng {
+        fn fill(&mut self, out: &mut [u8]) {
+            for b in out.iter_mut() {
+                *b = self.counter;
+                self.counter = self.counter.wrapping_add(1);
+            }
+        }
+    }
+
+    // RFC 7296, Section 3.9: Nonce length constant verification.
+    // Nonce length MUST be 32 octets (between 16 and 256 octets).
+    #[test]
+    fn rfc7296_section_3_9_rekey_nonce_len_constant() {
+        assert_eq!(NONCE_LEN, 32);
+        assert!(NONCE_LEN >= 16 && NONCE_LEN <= 256);
+    }
+
+    // RFC 3526, Section 4: Maximum DH public value size constant.
+    // Maximum DH size MUST be 384 octets (for 3072-bit MODP group).
+    #[test]
+    fn rfc3526_section_4_dh_max_constant() {
+        assert_eq!(DH_MAX, 384);
+    }
+
+    // RFC 3526, Section 8: Private DH value length constant.
+    // Private DH value length MUST be at most 40 octets.
+    #[test]
+    fn rfc3526_section_8_private_max_constant() {
+        assert_eq!(PRIVATE_MAX, 40);
+    }
+
+    // RFC 7296, Section 2.6 & Section 2.10: IkeRekey internal fields initialization.
+    // IkeRekey::new MUST generate non-zero SPI, nonce, private key, and set message_id to 0.
+    #[test]
+    fn rfc7296_section_2_6_rekey_struct_initialization_private_fields() {
+        let mut rng = TestRng::new();
+        let rekey = IkeRekey::new(&mut rng);
+        assert_ne!(rekey.spi_i, [0u8; 8]);
+        assert_ne!(rekey.ni, [0u8; NONCE_LEN]);
+        assert_ne!(rekey.private, [0u8; PRIVATE_MAX]);
+        assert_eq!(rekey.message_id(), 0);
+    }
+
+    // RFC 7296, Section 2.8.1: Collision resolution helper unit test.
+    // keeps_ours correctly compares equal length nonces as big endian numbers
+    // and considers shorter nonces smaller.
+    #[test]
+    fn rfc7296_section_2_8_1_keeps_ours_unit_test() {
+        // Equal length nonces: lower number wins
+        let ours_equal_win = ([1u8, 2, 3].as_slice(), [4u8, 5, 6].as_slice());
+        let theirs_equal_lose = ([1u8, 2, 4].as_slice(), [4u8, 5, 6].as_slice());
+        assert!(keeps_ours(ours_equal_win, theirs_equal_lose));
+
+        let ours_equal_lose = ([1u8, 2, 5].as_slice(), [4u8, 5, 6].as_slice());
+        let theirs_equal_win = ([1u8, 2, 4].as_slice(), [4u8, 5, 6].as_slice());
+        assert!(!keeps_ours(ours_equal_lose, theirs_equal_win));
+
+        // Different length nonces: shorter length wins
+        let ours_short = ([1u8, 2].as_slice(), [3u8, 4, 5].as_slice());
+        let theirs_long = ([1u8, 2, 3].as_slice(), [4u8, 5, 6].as_slice());
+        assert!(keeps_ours(ours_short, theirs_long));
+
+        let ours_long = ([1u8, 2, 3].as_slice(), [4u8, 5, 6].as_slice());
+        let theirs_short = ([1u8, 2].as_slice(), [3u8, 4, 5].as_slice());
+        assert!(!keeps_ours(ours_long, theirs_short));
+    }
 }

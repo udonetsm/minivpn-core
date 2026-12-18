@@ -28,20 +28,26 @@ pub struct ChildKeys<'a> {
 }
 
 impl<'a> ChildKeys<'a> {
-    /// Octets `doit` needs in `out` (RFC 7296, section 2.17).
+    /// Octets `derive` needs in `out` (RFC 7296, section 2.17).
     pub const fn size(lens: KeyLens) -> usize {
         lens.encr.saturating_add(lens.integ).saturating_mul(2)
     }
 
     /// KEYMAT = prf+(SK_d, [g^ir (new) |] Ni | Nr) (RFC 7296, section 2.17).
     /// `prf` and `sk_d` belong to the IKE SA, `lens` to the Child SA.
-    pub fn doit(
+    pub fn derive(
         prf: Prf,
         sk_d: &[u8],
         seed: ChildSeed,
         lens: KeyLens,
         out: &'a mut [u8],
-    ) -> Result<Self, Error> {
+        ) -> Result<Self, Error> {
+            if !(16..=256).contains(&seed.ni.len())
+                || !(16..=256).contains(&seed.nr.len())
+            {
+                return Err(Error::Nonce);
+            }
+
         let out = out
             .get_mut(..Self::size(lens))
             .ok_or(Error::BufferTooSmall)?;

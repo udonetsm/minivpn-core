@@ -21,7 +21,7 @@ pub struct Ke<'a> {
 impl<'a> Ke<'a> {
     /// Parses a body without the generic header (RFC 7296, section 3.4).
     /// Empty Key Exchange Data is `Malformed`.
-    pub fn doit(body: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(body: &'a [u8]) -> Result<Self, Error> {
         if body.len() <= FIXED_LEN {
             return Err(Error::Malformed);
         }
@@ -68,80 +68,80 @@ mod tests {
     }
 
     #[test]
-    fn rfc7296_sec3_4_doit_valid_modp2048() {
+    fn rfc7296_sec3_4_parse_valid_modp2048() {
         // RFC 7296, Section 3.4: Parse valid KE body for DH Group 14 (MODP 2048)
         let mut body = [0u8; 4 + 256];
         body[0..2].copy_from_slice(&14u16.to_be_bytes()); // Group 14
         body[2..4].copy_from_slice(&[0x00, 0x00]); // RESERVED
         body[4..].fill(0xAA); // 256 bytes key exchange data
 
-        let ke = Ke::doit(&body).expect("Valid MODP2048 KE body MUST be parsed successfully");
+        let ke = Ke::parse(&body).expect("Valid MODP2048 KE body MUST be parsed successfully");
         assert_eq!(ke.group, 14);
         assert_eq!(ke.data.len(), 256);
         assert_eq!(ke.data[0], 0xAA);
     }
 
     #[test]
-    fn rfc7296_sec3_4_doit_valid_ecp256() {
+    fn rfc7296_sec3_4_parse_valid_ecp256() {
         // RFC 7296, Section 3.4: Parse valid KE body for DH Group 19 (256-bit Random ECP)
         let mut body = [0u8; 4 + 64];
         body[0..2].copy_from_slice(&19u16.to_be_bytes()); // Group 19
         body[2..4].copy_from_slice(&[0x00, 0x00]); // RESERVED
         body[4..].fill(0xBB); // 64 bytes key exchange data
 
-        let ke = Ke::doit(&body).expect("Valid ECP256 KE body MUST be parsed successfully");
+        let ke = Ke::parse(&body).expect("Valid ECP256 KE body MUST be parsed successfully");
         assert_eq!(ke.group, 19);
         assert_eq!(ke.data.len(), 64);
         assert_eq!(ke.data[0], 0xBB);
     }
 
     #[test]
-    fn rfc7296_sec3_4_doit_reserved_field_ignored() {
+    fn rfc7296_sec3_4_parse_reserved_field_ignored() {
         // RFC 7296, Section 3.4: "RESERVED (2 octets) - MUST be sent as zero; MUST be ignored on receipt."
         let mut body = [0u8; 8];
         body[0..2].copy_from_slice(&14u16.to_be_bytes());
         body[2..4].copy_from_slice(&[0xFF, 0xFF]); // Non-zero RESERVED field
         body[4..8].copy_from_slice(&[0x01, 0x02, 0x03, 0x04]);
 
-        let ke = Ke::doit(&body).expect("Non-zero RESERVED field MUST be ignored on receipt");
+        let ke = Ke::parse(&body).expect("Non-zero RESERVED field MUST be ignored on receipt");
         assert_eq!(ke.group, 14);
         assert_eq!(ke.data, &[0x01, 0x02, 0x03, 0x04]);
     }
 
     #[test]
-    fn rfc7296_sec3_4_doit_empty_body_rejection() {
+    fn rfc7296_sec3_4_parse_empty_body_rejection() {
         // RFC 7296, Section 3.4: Empty KE body is invalid
-        let err = Ke::doit(&[]).expect_err("Empty KE body MUST be rejected with Error::Malformed");
+        let err = Ke::parse(&[]).expect_err("Empty KE body MUST be rejected with Error::Malformed");
         assert_eq!(err, Error::Malformed);
     }
 
     #[test]
-    fn rfc7296_sec3_4_doit_truncated_1_byte() {
+    fn rfc7296_sec3_4_parse_truncated_1_byte() {
         // RFC 7296, Section 3.4: 1-byte body shorter than fixed header MUST be rejected
-        let err = Ke::doit(&[0x00]).expect_err("1-byte KE body MUST be rejected with Error::Malformed");
+        let err = Ke::parse(&[0x00]).expect_err("1-byte KE body MUST be rejected with Error::Malformed");
         assert_eq!(err, Error::Malformed);
     }
 
     #[test]
-    fn rfc7296_sec3_4_doit_truncated_2_bytes() {
+    fn rfc7296_sec3_4_parse_truncated_2_bytes() {
         // RFC 7296, Section 3.4: 2-byte body (group only) MUST be rejected
-        let err = Ke::doit(&[0x00, 0x0E]).expect_err("2-byte KE body MUST be rejected with Error::Malformed");
+        let err = Ke::parse(&[0x00, 0x0E]).expect_err("2-byte KE body MUST be rejected with Error::Malformed");
         assert_eq!(err, Error::Malformed);
     }
 
     #[test]
-    fn rfc7296_sec3_4_doit_truncated_3_bytes() {
+    fn rfc7296_sec3_4_parse_truncated_3_bytes() {
         // RFC 7296, Section 3.4: 3-byte body MUST be rejected
-        let err = Ke::doit(&[0x00, 0x0E, 0x00]).expect_err("3-byte KE body MUST be rejected with Error::Malformed");
+        let err = Ke::parse(&[0x00, 0x0E, 0x00]).expect_err("3-byte KE body MUST be rejected with Error::Malformed");
         assert_eq!(err, Error::Malformed);
     }
 
     #[test]
-    fn rfc7296_sec3_4_doit_fixed_header_only_no_data() {
+    fn rfc7296_sec3_4_parse_fixed_header_only_no_data() {
         // RFC 7296, Section 3.4: "The length of the Key Exchange Data MUST be the length of the public value for the specified Diffie-Hellman group."
         // A 4-byte body containing 0 bytes of Key Exchange Data MUST be rejected.
         let body = [0x00, 0x0E, 0x00, 0x00];
-        let err = Ke::doit(&body).expect_err("4-byte KE body without Key Exchange Data MUST be rejected with Error::Malformed");
+        let err = Ke::parse(&body).expect_err("4-byte KE body without Key Exchange Data MUST be rejected with Error::Malformed");
         assert_eq!(err, Error::Malformed);
     }
 
@@ -222,7 +222,7 @@ mod tests {
     }
 
     #[test]
-    fn rfc7296_sec3_4_write_doit_roundtrip() {
+    fn rfc7296_sec3_4_write_parse_roundtrip() {
         // RFC 7296, Section 3.4: Roundtrip serialization and parsing
         let orig_data = [0x99, 0x88, 0x77, 0x66];
         let orig_ke = Ke {
@@ -233,7 +233,7 @@ mod tests {
         let mut buf = [0u8; 16];
         let len = orig_ke.write(&mut buf).expect("Write MUST succeed");
 
-        let parsed_ke = Ke::doit(&buf[..len]).expect("Parse MUST succeed");
+        let parsed_ke = Ke::parse(&buf[..len]).expect("Parse MUST succeed");
         assert_eq!(parsed_ke.group, orig_ke.group);
         assert_eq!(parsed_ke.data, orig_ke.data);
     }

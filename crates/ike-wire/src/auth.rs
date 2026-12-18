@@ -27,7 +27,7 @@ pub struct Auth<'a> {
 impl<'a> Auth<'a> {
     /// Parses a body without the generic header (RFC 7296, section 3.8).
     /// Empty Authentication Data is `Malformed`.
-    pub fn doit(body: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(body: &'a [u8]) -> Result<Self, Error> {
         if body.len() <= FIXED_LEN {
             return Err(Error::Malformed);
         }
@@ -75,57 +75,57 @@ mod tests {
     }
 
     #[test]
-    fn rfc7296_sec3_8_doit_valid_rsa() {
+    fn rfc7296_sec3_8_parse_valid_rsa() {
         // RFC 7296, Section 3.8: Parse valid AUTH body with RSA Digital Signature method (1)
         let mut body = [0u8; 4 + 6];
         body[0] = RSA_SIGNATURE; // Method 1
         body[1..4].copy_from_slice(&[0x00, 0x00, 0x00]); // RESERVED
         body[4..].copy_from_slice(&[0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
 
-        let auth = Auth::doit(&body).expect("Valid RSA AUTH body MUST be parsed successfully");
+        let auth = Auth::parse(&body).expect("Valid RSA AUTH body MUST be parsed successfully");
         assert_eq!(auth.method, RSA_SIGNATURE);
         assert_eq!(auth.data, &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
     }
 
     #[test]
-    fn rfc7296_sec3_8_doit_reserved_field_ignored() {
+    fn rfc7296_sec3_8_parse_reserved_field_ignored() {
         // RFC 7296, Section 3.8: "RESERVED (3 octets) - MUST be sent as zero; MUST be ignored on receipt."
         let mut body = [0u8; 8];
         body[0] = RSA_SIGNATURE;
         body[1..4].copy_from_slice(&[0xFF, 0xAA, 0x55]); // Non-zero RESERVED field
         body[4..8].copy_from_slice(&[0x01, 0x02, 0x03, 0x04]);
 
-        let auth = Auth::doit(&body).expect("Non-zero RESERVED field MUST be ignored on receipt");
+        let auth = Auth::parse(&body).expect("Non-zero RESERVED field MUST be ignored on receipt");
         assert_eq!(auth.method, RSA_SIGNATURE);
         assert_eq!(auth.data, &[0x01, 0x02, 0x03, 0x04]);
     }
 
     #[test]
-    fn rfc7296_sec3_8_doit_empty_body_rejection() {
+    fn rfc7296_sec3_8_parse_empty_body_rejection() {
         // RFC 7296, Section 3.8: Empty AUTH body is invalid
-        let err = Auth::doit(&[]).expect_err("Empty AUTH body MUST be rejected with Error::Malformed");
+        let err = Auth::parse(&[]).expect_err("Empty AUTH body MUST be rejected with Error::Malformed");
         assert_eq!(err, Error::Malformed);
     }
 
     #[test]
-    fn rfc7296_sec3_8_doit_truncated_1_byte() {
+    fn rfc7296_sec3_8_parse_truncated_1_byte() {
         // RFC 7296, Section 3.8: 1-byte body shorter than fixed header MUST be rejected
-        let err = Auth::doit(&[0x01]).expect_err("1-byte AUTH body MUST be rejected with Error::Malformed");
+        let err = Auth::parse(&[0x01]).expect_err("1-byte AUTH body MUST be rejected with Error::Malformed");
         assert_eq!(err, Error::Malformed);
     }
 
     #[test]
-    fn rfc7296_sec3_8_doit_truncated_3_bytes() {
+    fn rfc7296_sec3_8_parse_truncated_3_bytes() {
         // RFC 7296, Section 3.8: 3-byte body MUST be rejected
-        let err = Auth::doit(&[0x01, 0x00, 0x00]).expect_err("3-byte AUTH body MUST be rejected with Error::Malformed");
+        let err = Auth::parse(&[0x01, 0x00, 0x00]).expect_err("3-byte AUTH body MUST be rejected with Error::Malformed");
         assert_eq!(err, Error::Malformed);
     }
 
     #[test]
-    fn rfc7296_sec3_8_doit_fixed_header_only_no_data() {
+    fn rfc7296_sec3_8_parse_fixed_header_only_no_data() {
         // RFC 7296, Section 3.8: Body with only 4 octets header and 0 octets data MUST be rejected
         let body = [0x01, 0x00, 0x00, 0x00];
-        let err = Auth::doit(&body).expect_err("4-byte AUTH body without Authentication Data MUST be rejected with Error::Malformed");
+        let err = Auth::parse(&body).expect_err("4-byte AUTH body without Authentication Data MUST be rejected with Error::Malformed");
         assert_eq!(err, Error::Malformed);
     }
 

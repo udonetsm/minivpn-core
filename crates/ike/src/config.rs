@@ -37,7 +37,7 @@ pub fn request(out: &mut [u8]) -> Result<usize, Error> {
 /// ignored; more DNS servers than `MAX_DNS` are dropped. A reply without an
 /// address is `Missing`.
 pub fn lease(body: &[u8]) -> Result<Lease, Error> {
-    let reply = Cp::doit(body)?;
+    let reply = Cp::parse(body)?;
     if reply.kind != cp::CFG_REPLY {
         return Err(Error::NotReply);
     }
@@ -71,5 +71,55 @@ pub fn lease(body: &[u8]) -> Result<Lease, Error> {
         Ok(lease)
     } else {
         Err(Error::Missing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // RFC 7296, Section 3.15.1: Configuration Payload Attribute Types.
+    // Lease struct MUST support Debug, Clone, Copy, PartialEq, and Eq traits.
+    #[test]
+    fn rfc7296_section_3_15_lease_struct_and_traits() {
+        let lease1 = Lease {
+            address: [192, 168, 1, 100],
+            dns: [[8, 8, 8, 8], [8, 8, 4, 4], [0, 0, 0, 0], [0, 0, 0, 0]],
+            dns_len: 2,
+        };
+        let lease2 = lease1; // Copy
+        let lease3 = lease1.clone(); // Clone
+        assert_eq!(lease1, lease2);
+        assert_eq!(lease1, lease3);
+        assert_eq!(lease1.address, [192, 168, 1, 100]);
+        assert_eq!(lease1.dns_len, 2);
+    }
+
+    // RFC 7296, Section 2.19: Configuration Payloads.
+    // MAX_DNS constant MUST be 4.
+    #[test]
+    fn rfc7296_section_2_19_config_max_dns_constant() {
+        assert_eq!(MAX_DNS, 4);
+    }
+
+    // RFC 7296, Section 2.19: Requesting Configuration Attributes.
+    // request() MUST build CFG_REQUEST with INTERNAL_IP4_ADDRESS and INTERNAL_IP4_DNS attributes.
+    #[test]
+    fn rfc7296_section_2_19_config_request_formatting() {
+        let mut buf = [0u8; 64];
+        let len = request(&mut buf).expect("request formatted");
+        assert!(len > 0);
+        // Header byte 0 is CFG_REQUEST (kind = 1)
+        assert_eq!(buf[0], 1);
+    }
+
+    // RFC 7296, Section 3.15: Configuration Payload Header.
+    // Invalid or non-CFG_REPLY payload MUST return Error::NotReply.
+    #[test]
+    fn rfc7296_section_3_15_config_lease_not_reply_error() {
+        let mut buf = [0u8; 64];
+        let _len = request(&mut buf).expect("request formatted");
+        // Passing CFG_REQUEST payload to lease() MUST fail with Error::NotReply
+        assert_eq!(lease(&buf), Err(Error::NotReply));
     }
 }

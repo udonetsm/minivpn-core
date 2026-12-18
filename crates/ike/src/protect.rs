@@ -91,7 +91,7 @@ impl<'a> Opened<'a> {
     /// The inner payloads, already known to be well formed
     /// (RFC 7296, section 2.21.2).
     pub fn payloads(&self) -> Payloads<'a> {
-        Payloads::doit(self.first, self.body)
+        Payloads::parse(self.first, self.body)
     }
 
     /// True if the message is a response (RFC 7296, section 3.1).
@@ -107,7 +107,7 @@ impl<'a> Opened<'a> {
 /// validated, so a later iteration cannot fail (section 2.21.2). Message IDs
 /// are the caller's business: see `Window`.
 pub fn open<'a>(sa: &IkeSa, msg: &'a mut [u8]) -> Result<Opened<'a>, Error> {
-    let header = Header::doit(msg)?;
+    let header = Header::parse(msg)?;
     let from_initiator = header.flags & FLAG_INITIATOR != 0;
     if header.spi_i != sa.spi_i
         || header.spi_r != sa.spi_r
@@ -117,11 +117,11 @@ pub fn open<'a>(sa: &IkeSa, msg: &'a mut [u8]) -> Result<Opened<'a>, Error> {
         return Err(Error::BadHeader);
     }
     let alg = sa.suite.alg;
-    let layout = Sk::doit(msg, alg.iv_len(), alg.icv_len())?;
+    let layout = Sk::parse(msg, alg.iv_len(), alg.icv_len())?;
     let inner = sa.recv.open(msg, layout.iv.start)?;
     let msg: &'a [u8] = msg;
     let body = &msg[inner];
-    for payload in Payloads::doit(layout.first, body) {
+    for payload in Payloads::parse(layout.first, body) {
         payload?;
     }
     Ok(Opened {

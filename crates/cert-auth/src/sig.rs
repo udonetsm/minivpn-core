@@ -114,7 +114,7 @@ impl<'a> Signature<'a> {
     /// Method 14 is `ASN.1 Length (1 octet) | AlgorithmIdentifier |
     /// Signature Value` (RFC 7427, section 3). Other methods are
     /// `UnsupportedMethod`.
-    pub fn doit(method: u8, data: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(method: u8, data: &'a [u8]) -> Result<Self, Error> {
         match method {
             RSA_SIGNATURE if !data.is_empty() => Ok(Signature {
                 alg: SigAlg::RsaSha1,
@@ -172,5 +172,208 @@ pub fn verify_auth(
         Ok(())
     } else {
         Err(Error::BadSignature)
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    extern crate std;
+    use std::vec::Vec;
+
+    // Helper to construct DER Tag-Length-Value octets
+    fn enc_tlv(tag: u8, val: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.push(tag);
+        if val.len() < 128 {
+            out.push(val.len() as u8);
+        } else if val.len() <= 255 {
+            out.push(0x81);
+            out.push(val.len() as u8);
+        } else {
+            out.push(0x82);
+            out.push((val.len() >> 8) as u8);
+            out.push((val.len() & 0xff) as u8);
+        }
+        out.extend_from_slice(val);
+        out
+    }
+
+    // RFC 7296, Section 3.8: RSA Digital Signature Auth Method Constant
+    // "Auth Method 1: RSA Digital Signature"
+    #[test]
+    fn rfc7296_sec3_8_rsa_signature_constant() {
+        assert_eq!(RSA_SIGNATURE, 1);
+    }
+
+    // RFC 7427, Section 3: Digital Signature Auth Method Constant
+    // "Auth Method 14: Digital Signature"
+    #[test]
+    fn rfc7427_sec3_digital_signature_constant() {
+        assert_eq!(DIGITAL_SIGNATURE, 14);
+    }
+
+    // RFC 8017, Section 8.2 & RFC 5280, Section 4.1.1.2: RSA Algorithm OID Prefix Constant
+    // "1.2.840.113549.1.1" DER octets
+    #[test]
+    fn rfc8017_sec8_2_rsa_prefix_constant() {
+        assert_eq!(RSA_PREFIX, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01]);
+    }
+
+    // RFC 5758, Section 3.2 & RFC 5280, Section 4.1.1.2: ECDSA Algorithm OID Prefix Constant
+    // "1.2.840.10045.4.3" DER octets
+    #[test]
+    fn rfc5758_sec3_2_ecdsa_prefix_constant() {
+        assert_eq!(ECDSA_PREFIX, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03]);
+    }
+
+    // RFC 5280, Section 4.1.1.2: AlgorithmIdentifier Parsing for RSA-SHA1 (Positive)
+    // OID 1.2.840.113549.1.1.5 = sha1WithRSAEncryption
+    #[test]
+    fn rfc5280_sec4_1_1_2_from_algorithm_identifier_rsa_sha1_positive() {
+        let oid = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x05];
+        let der = enc_tlv(0x30, &enc_tlv(0x06, &oid));
+        assert_eq!(SigAlg::from_algorithm_identifier(&der), Ok(SigAlg::RsaSha1));
+    }
+
+    // RFC 5280, Section 4.1.1.2: AlgorithmIdentifier Parsing for RSA-SHA256 (Positive)
+    // OID 1.2.840.113549.1.1.11 = sha256WithRSAEncryption
+    #[test]
+    fn rfc5280_sec4_1_1_2_from_algorithm_identifier_rsa_sha256_positive() {
+        let oid = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let der = enc_tlv(0x30, &enc_tlv(0x06, &oid));
+        assert_eq!(SigAlg::from_algorithm_identifier(&der), Ok(SigAlg::RsaSha256));
+    }
+
+    // RFC 5280, Section 4.1.1.2: AlgorithmIdentifier Parsing for RSA-SHA384 (Positive)
+    // OID 1.2.840.113549.1.1.12 = sha384WithRSAEncryption
+    #[test]
+    fn rfc5280_sec4_1_1_2_from_algorithm_identifier_rsa_sha384_positive() {
+        let oid = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c];
+        let der = enc_tlv(0x30, &enc_tlv(0x06, &oid));
+        assert_eq!(SigAlg::from_algorithm_identifier(&der), Ok(SigAlg::RsaSha384));
+    }
+
+    // RFC 5280, Section 4.1.1.2: AlgorithmIdentifier Parsing for RSA-SHA512 (Positive)
+    // OID 1.2.840.113549.1.1.13 = sha512WithRSAEncryption
+    #[test]
+    fn rfc5280_sec4_1_1_2_from_algorithm_identifier_rsa_sha512_positive() {
+        let oid = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0d];
+        let der = enc_tlv(0x30, &enc_tlv(0x06, &oid));
+        assert_eq!(SigAlg::from_algorithm_identifier(&der), Ok(SigAlg::RsaSha512));
+    }
+
+    // RFC 5280, Section 4.1.1.2: AlgorithmIdentifier Parsing for Unknown RSA Tail (Negative)
+    // OID 1.2.840.113549.1.1.99
+    #[test]
+    fn rfc5280_sec4_1_1_2_from_algorithm_identifier_rsa_unknown_tail_negative() {
+        let oid = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x63];
+        let der = enc_tlv(0x30, &enc_tlv(0x06, &oid));
+        assert_eq!(SigAlg::from_algorithm_identifier(&der), Err(Error::UnsupportedAlgorithm));
+    }
+
+    // RFC 5280, Section 4.1.1.2: AlgorithmIdentifier Parsing for ECDSA-SHA256 (Positive)
+    // OID 1.2.840.10045.4.3.2 = ecdsa-with-SHA256
+    #[test]
+    fn rfc5280_sec4_1_1_2_from_algorithm_identifier_ecdsa_sha256_positive() {
+        let oid = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+        let der = enc_tlv(0x30, &enc_tlv(0x06, &oid));
+        assert_eq!(SigAlg::from_algorithm_identifier(&der), Ok(SigAlg::EcdsaSha256));
+    }
+
+    // RFC 5280, Section 4.1.1.2: AlgorithmIdentifier Parsing for ECDSA-SHA384 (Positive)
+    // OID 1.2.840.10045.4.3.3 = ecdsa-with-SHA384
+    #[test]
+    fn rfc5280_sec4_1_1_2_from_algorithm_identifier_ecdsa_sha384_positive() {
+        let oid = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
+        let der = enc_tlv(0x30, &enc_tlv(0x06, &oid));
+        assert_eq!(SigAlg::from_algorithm_identifier(&der), Ok(SigAlg::EcdsaSha384));
+    }
+
+    // RFC 5280, Section 4.1.1.2: AlgorithmIdentifier Parsing for ECDSA-SHA512 (Positive)
+    // OID 1.2.840.10045.4.3.4 = ecdsa-with-SHA512
+    #[test]
+    fn rfc5280_sec4_1_1_2_from_algorithm_identifier_ecdsa_sha512_positive() {
+        let oid = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04];
+        let der = enc_tlv(0x30, &enc_tlv(0x06, &oid));
+        assert_eq!(SigAlg::from_algorithm_identifier(&der), Ok(SigAlg::EcdsaSha512));
+    }
+
+    // RFC 5280, Section 4.1.1.2: AlgorithmIdentifier Parsing for Unknown ECDSA Tail (Negative)
+    // OID 1.2.840.10045.4.3.99
+    #[test]
+    fn rfc5280_sec4_1_1_2_from_algorithm_identifier_ecdsa_unknown_tail_negative() {
+        let oid = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x63];
+        let der = enc_tlv(0x30, &enc_tlv(0x06, &oid));
+        assert_eq!(SigAlg::from_algorithm_identifier(&der), Err(Error::UnsupportedAlgorithm));
+    }
+
+    // RFC 5280, Section 4.1.1.2: AlgorithmIdentifier Parsing Non-SEQUENCE Tag (Negative)
+    #[test]
+    fn rfc5280_sec4_1_1_2_from_algorithm_identifier_non_sequence_negative() {
+        let oid = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x05];
+        let der = enc_tlv(0x04, &enc_tlv(0x06, &oid));
+        assert_eq!(SigAlg::from_algorithm_identifier(&der), Err(Error::Malformed));
+    }
+
+    // RFC 5280, Section 4.1.1.2: AlgorithmIdentifier Parsing Trailing Data (Negative)
+    #[test]
+    fn rfc5280_sec4_1_1_2_from_algorithm_identifier_trailing_bytes_negative() {
+        let oid = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x05];
+        let mut der = enc_tlv(0x30, &enc_tlv(0x06, &oid));
+        der.push(0x00);
+        assert_eq!(SigAlg::from_algorithm_identifier(&der), Err(Error::Malformed));
+    }
+
+    // RFC 7296, Section 3.8: Signature Parsing Method 1 Positive
+    #[test]
+    fn rfc7296_sec3_8_signature_parse_method1_positive() {
+        let data = b"rsa_sig_val";
+        let sig = Signature::parse(RSA_SIGNATURE, data).unwrap();
+        assert_eq!(sig.alg, SigAlg::RsaSha1);
+        assert_eq!(sig.value, data);
+    }
+
+    // RFC 7296, Section 3.8: Signature Parsing Method 1 Empty Payload Negative
+    #[test]
+    fn rfc7296_sec3_8_signature_parse_method1_empty_negative() {
+        assert_eq!(Signature::parse(RSA_SIGNATURE, &[]), Err(Error::Malformed));
+    }
+
+    // RFC 7427, Section 3: Signature Parsing Method 14 Positive
+    #[test]
+    fn rfc7427_sec3_signature_parse_method14_positive() {
+        let oid = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let alg_id = enc_tlv(0x30, &enc_tlv(0x06, &oid));
+        let sig_val = b"sig_bytes";
+
+        let mut data = Vec::new();
+        data.push(alg_id.len() as u8);
+        data.extend_from_slice(&alg_id);
+        data.extend_from_slice(sig_val);
+
+        let sig = Signature::parse(DIGITAL_SIGNATURE, &data).unwrap();
+        assert_eq!(sig.alg, SigAlg::RsaSha256);
+        assert_eq!(sig.value, sig_val);
+    }
+
+    // RFC 7427, Section 3: Signature Parsing Method 14 Truncated Payload Negative
+    #[test]
+    fn rfc7427_sec3_signature_parse_method14_truncated_length_negative() {
+        let data = [10, 1, 2, 3];
+        assert_eq!(Signature::parse(DIGITAL_SIGNATURE, &data), Err(Error::Malformed));
+    }
+
+    // RFC 7427, Section 3: Signature Parsing Method 14 Empty Payload Negative
+    #[test]
+    fn rfc7427_sec3_signature_parse_method14_empty_negative() {
+        assert_eq!(Signature::parse(DIGITAL_SIGNATURE, &[]), Err(Error::Malformed));
+    }
+
+    // RFC 7296, Section 3.8: Signature Parsing Unsupported Method Negative
+    #[test]
+    fn rfc7296_sec3_8_signature_parse_unsupported_method_negative() {
+        assert_eq!(Signature::parse(2, &[0x01]), Err(Error::UnsupportedMethod));
     }
 }

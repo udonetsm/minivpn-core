@@ -13,7 +13,7 @@ const VALID_FLAGS_MASK: u8 = 0x38;
 
 /// Fields of the IKE header (RFC 7296, section 3.1).
 ///
-/// Version and Length are validated by `doit` and not stored.
+/// Version and Length are validated by `parse` and not stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
     /// IKE SA Initiator's SPI (RFC 7296, section 3.1).
@@ -34,7 +34,7 @@ pub struct Header {
 impl Header {
     /// Parses the header of `msg`, one whole IKE message. The payloads
     /// start at `msg[HEADER_LEN..]` (RFC 7296, section 3.1).
-    pub fn doit(msg: &[u8]) -> Result<Header, Error> {
+    pub fn parse(msg: &[u8]) -> Result<Header, Error> {
         if msg.len() < HEADER_LEN {
             return Err(Error::Malformed);
         }

@@ -69,12 +69,12 @@ pub fn request<'a>(
     spi_len: usize,
     ke_group: Option<u16>,
 ) -> Result<Choice<'a>, Error> {
-    for proposal in Proposals::doit(body) {
+    for proposal in Proposals::parse(body) {
         for transform in proposal?.transforms {
             transform?;
         }
     }
-    for proposal in Proposals::doit(body) {
+    for proposal in Proposals::parse(body) {
         let proposal = proposal?;
         if proposal.protocol == protocol && proposal.spi.len() == spi_len {
             if let Some(choice) = evaluate(&proposal, protocol, ke_group)? {
@@ -159,4 +159,252 @@ fn integ_ok(id: u16) -> bool {
 
 fn dh_ok(id: u16) -> bool {
     matches!(id, sa::DH_MODP_2048 | sa::DH_MODP_3072 | sa::DH_ECP_256)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ike_wire::sa::{self as wire_sa, Offer, Transform};
+
+    fn encode_offers(offers: &[Offer]) -> ([u8; 512], usize) {
+        let mut buf = [0u8; 512];
+        let len = wire_sa::write(offers, &mut buf).unwrap();
+        (buf, len)
+    }
+
+    // RFC 7296, Section 3.3.6: Proposal Substructure and Choice Attributes.
+    // Choice struct MUST support Debug, Clone, Copy, PartialEq, and Eq traits.
+    #[test]
+    fn rfc7296_section_3_3_6_choice_struct_and_traits() {
+        let spi = [0x01, 0x02, 0x03, 0x04];
+        let choice1 = Choice {
+            num: 1,
+            spi: &spi,
+            encr: wire_sa::ENCR_AES_CBC,
+            key_bits: 128,
+            integ: Some(wire_sa::AUTH_HMAC_SHA2_256_128),
+            prf: Some(wire_sa::PRF_HMAC_SHA2_256),
+            dh: Some(wire_sa::DH_MODP_2048),
+            esn: None,
+        };
+        let choice2 = choice1;
+        let choice3 = choice1.clone();
+        assert_eq!(choice1, choice2);
+        assert_eq!(choice1, choice3);
+        assert_eq!(choice1.num, 1);
+        assert_eq!(choice1.spi, &[0x01, 0x02, 0x03, 0x04]);
+    }
+
+    // RFC 7296, Section 3.3.6: Attribute Negotiation & Transform Encoding.
+    // transforms() MUST write CBC cipher transforms (ENCR, PRF, INTEG, DH) and return exact count.
+    #[test]
+    fn rfc7296_section_3_3_6_choice_transforms_ike_cbc() {
+        let spi = [0x11; 8];
+        let choice = Choice {
+            num: 1,
+            spi: &spi,
+            encr: wire_sa::ENCR_AES_CBC,
+            key_bits: 256,
+            integ: Some(wire_sa::AUTH_HMAC_SHA2_256_128),
+            prf: Some(wire_sa::PRF_HMAC_SHA2_256),
+            dh: Some(wire_sa::DH_MODP_2048),
+            esn: None,
+        };
+        let mut out = [Transform::new(0, 0, None); 5];
+        let count = choice.transforms(&mut out);
+        assert_eq!(count, 4);
+        assert_eq!(out[0].kind, wire_sa::ENCR);
+        assert_eq!(out[0].id, wire_sa::ENCR_AES_CBC);
+        assert_eq!(out[0].key_bits, Some(256));
+        assert_eq!(out[1].kind, wire_sa::PRF);
+        assert_eq!(out[1].id, wire_sa::PRF_HMAC_SHA2_256);
+        assert_eq!(out[2].kind, wire_sa::INTEG);
+        assert_eq!(out[2].id, wire_sa::AUTH_HMAC_SHA2_256_128);
+        assert_eq!(out[3].kind, wire_sa::DH);
+        assert_eq!(out[3].id, wire_sa::DH_MODP_2048);
+    }
+
+    // RFC 7296, Section 3.3.6 & RFC 5282, Section 8: Combined-Mode AEAD Cipher Transforms.
+    // transforms() for AEAD (AES-GCM) MUST omit integrity transform and write ENCR, DH, ESN.
+    #[test]
+    fn rfc7296_section_3_3_6_choice_transforms_esp_gcm_aead() {
+        let spi = [0xaa, 0xbb, 0xcc, 0xdd];
+        let choice = Choice {
+            num: 2,
+            spi: &spi,
+            encr: wire_sa::ENCR_AES_GCM_16,
+            key_bits: 128,
+            integ: None,
+            prf: None,
+            dh: Some(wire_sa::DH_MODP_3072),
+            esn: Some(wire_sa::ESN_NONE),
+        };
+        let mut out = [Transform::new(0, 0, None); 5];
+        let count = choice.transforms(&mut out);
+        assert_eq!(count, 3);
+        assert_eq!(out[0].kind, wire_sa::ENCR);
+        assert_eq!(out[0].id, wire_sa::ENCR_AES_GCM_16);
+        assert_eq!(out[1].kind, wire_sa::DH);
+        assert_eq!(out[1].id, wire_sa::DH_MODP_3072);
+        assert_eq!(out[2].kind, wire_sa::ESN);
+        assert_eq!(out[2].id, wire_sa::ESN_NONE);
+    }
+
+    // RFC 7296, Section 3.3.6: Proposal Selection by Responder.
+    // request() MUST accept the first matching proposal offered by initiator.
+    #[test]
+    fn rfc7296_section_3_3_6_request_ike_first_matching_proposal() {
+        let transforms = [
+            Transform::new(wire_sa::ENCR, wire_sa::ENCR_AES_CBC, Some(128)),
+            Transform::new(wire_sa::PRF, wire_sa::PRF_HMAC_SHA2_256, None),
+            Transform::new(wire_sa::INTEG, wire_sa::AUTH_HMAC_SHA2_256_128, None),
+            Transform::new(wire_sa::DH, wire_sa::DH_MODP_2048, None),
+        ];
+        let offer = Offer {
+            num: 1,
+            protocol: wire_sa::PROTOCOL_IKE,
+            spi: &[0x01; 8],
+            transforms: &transforms,
+        };
+        let (buf, len) = encode_offers(&[offer]);
+        let choice = request(&buf[..len], wire_sa::PROTOCOL_IKE, 8, None).expect("proposal accepted");
+        assert_eq!(choice.num, 1);
+        assert_eq!(choice.encr, wire_sa::ENCR_AES_CBC);
+        assert_eq!(choice.key_bits, 128);
+        assert_eq!(choice.prf, Some(wire_sa::PRF_HMAC_SHA2_256));
+        assert_eq!(choice.integ, Some(wire_sa::AUTH_HMAC_SHA2_256_128));
+        assert_eq!(choice.dh, Some(wire_sa::DH_MODP_2048));
+    }
+
+        // RFC 7296, Section 1.2 & Section 3.3.6: Diffie-Hellman Group Preference.
+        // evaluate() MUST select matching ke_group among multiple offered DH transforms in a proposal.
+        #[test]
+        fn rfc7296_section_1_2_request_ike_ke_group_preference() {
+            let transforms = [
+                Transform::new(wire_sa::ENCR, wire_sa::ENCR_AES_CBC, Some(128)),
+                Transform::new(wire_sa::PRF, wire_sa::PRF_HMAC_SHA2_256, None),
+                Transform::new(wire_sa::INTEG, wire_sa::AUTH_HMAC_SHA2_256_128, None),
+                Transform::new(wire_sa::DH, wire_sa::DH_MODP_2048, None),
+                Transform::new(wire_sa::DH, wire_sa::DH_MODP_3072, None),
+            ];
+            let offer = Offer {
+                num: 1,
+                protocol: wire_sa::PROTOCOL_IKE,
+                spi: &[0x01; 8],
+                transforms: &transforms,
+            };
+            let (buf, len) = encode_offers(&[offer]);
+            // Pass ke_group = Some(DH_MODP_3072) (15)
+            let choice = request(&buf[..len], wire_sa::PROTOCOL_IKE, 8, Some(wire_sa::DH_MODP_3072))
+                .expect("matching DH group chosen");
+            assert_eq!(choice.num, 1);
+            assert_eq!(choice.dh, Some(wire_sa::DH_MODP_3072));
+    }
+
+    // RFC 7296, Section 3.3.6: Reject Unacceptable Proposals.
+    // request() MUST return Error::NotOffered when no offered proposal is acceptable.
+    #[test]
+    fn rfc7296_section_3_3_6_request_not_offered_error() {
+        let transforms = [
+            Transform::new(wire_sa::ENCR, wire_sa::ENCR_AES_CBC, Some(128)),
+        ];
+        let offer = Offer {
+            num: 1,
+            protocol: wire_sa::PROTOCOL_IKE,
+            spi: &[0x01; 8],
+            transforms: &transforms,
+        };
+        let (buf, len) = encode_offers(&[offer]);
+        let res = request(&buf[..len], wire_sa::PROTOCOL_IKE, 8, None);
+        assert_eq!(res.err(), Some(Error::NotOffered));
+    }
+
+    // RFC 7296, Section 2.21.2: Wire Payload Parsing Error Handling.
+    // request() MUST return wire parsing error when payload bytes are truncated or invalid.
+    #[test]
+    fn rfc7296_section_2_21_2_request_wire_malformed_error() {
+        let invalid_buf = [0xff, 0x00, 0x00, 0x04];
+        let res = request(&invalid_buf, wire_sa::PROTOCOL_IKE, 8, None);
+        assert!(matches!(res, Err(Error::Wire(_))));
+    }
+
+    // RFC 5282, Section 8 & RFC 7296, Section 3.3.2: AEAD Cipher Evaluation.
+    // evaluate() MUST accept AES-GCM-16 without integrity algorithm and set integ to None.
+    #[test]
+    fn rfc7296_section_3_3_2_evaluate_aead_gcm_without_integrity() {
+        let transforms = [
+            Transform::new(wire_sa::ENCR, wire_sa::ENCR_AES_GCM_16, Some(256)),
+            Transform::new(wire_sa::PRF, wire_sa::PRF_HMAC_SHA2_256, None),
+            Transform::new(wire_sa::DH, wire_sa::DH_MODP_2048, None),
+        ];
+        let offer = Offer {
+            num: 1,
+            protocol: wire_sa::PROTOCOL_IKE,
+            spi: &[0x01; 8],
+            transforms: &transforms,
+        };
+        let (buf, len) = encode_offers(&[offer]);
+        let proposal = Proposals::parse(&buf[..len]).next().unwrap().unwrap();
+        let choice = evaluate(&proposal, wire_sa::PROTOCOL_IKE, None)
+            .expect("evaluation successful")
+            .expect("acceptable choice");
+        assert_eq!(choice.encr, wire_sa::ENCR_AES_GCM_16);
+        assert_eq!(choice.key_bits, 256);
+        assert_eq!(choice.integ, None);
+    }
+
+    // RFC 7296, Section 3.3.2: Non-AEAD CBC Cipher Integrity Requirement.
+    // evaluate() MUST return None when AES-CBC is offered without an integrity transform.
+    #[test]
+    fn rfc7296_section_3_3_2_evaluate_cbc_requires_integrity() {
+        let transforms = [
+            Transform::new(wire_sa::ENCR, wire_sa::ENCR_AES_CBC, Some(128)),
+            Transform::new(wire_sa::PRF, wire_sa::PRF_HMAC_SHA2_256, None),
+            Transform::new(wire_sa::DH, wire_sa::DH_MODP_2048, None),
+        ];
+        let offer = Offer {
+            num: 1,
+            protocol: wire_sa::PROTOCOL_IKE,
+            spi: &[0x01; 8],
+            transforms: &transforms,
+        };
+        let (buf, len) = encode_offers(&[offer]);
+        let proposal = Proposals::parse(&buf[..len]).next().unwrap().unwrap();
+        let choice = evaluate(&proposal, wire_sa::PROTOCOL_IKE, None).unwrap();
+        assert!(choice.is_none());
+    }
+
+    // RFC 7296, Section 3.3.2: PRF Algorithm Validation.
+    // prf_ok() MUST accept PRF_HMAC_SHA1 and PRF_HMAC_SHA2_256, and reject others.
+    #[test]
+    fn rfc7296_section_3_3_2_prf_ok_validation() {
+        assert!(prf_ok(wire_sa::PRF_HMAC_SHA1));
+        assert!(prf_ok(wire_sa::PRF_HMAC_SHA2_256));
+        assert!(!prf_ok(99));
+        assert!(!prf_ok(0));
+        assert!(!prf_ok(999));
+    }
+
+    // RFC 7296, Section 3.3.2: Integrity Algorithm Validation.
+    // integ_ok() MUST accept AUTH_HMAC_SHA1_96 and AUTH_HMAC_SHA2_256_128, and reject others.
+    #[test]
+    fn rfc7296_section_3_3_2_integ_ok_validation() {
+        assert!(integ_ok(wire_sa::AUTH_HMAC_SHA1_96));
+        assert!(integ_ok(wire_sa::AUTH_HMAC_SHA2_256_128));
+        assert!(!integ_ok(0));
+        assert!(!integ_ok(999));
+    }
+
+    // RFC 7296, Section 3.3.2 & Appendix B: Diffie-Hellman Group Validation.
+    // dh_ok() MUST accept DH_MODP_2048, DH_MODP_3072, and DH_ECP_256, and reject unsupported groups.
+    #[test]
+    fn rfc7296_section_3_3_2_dh_ok_validation() {
+        assert!(dh_ok(wire_sa::DH_MODP_2048));
+        assert!(dh_ok(wire_sa::DH_MODP_3072));
+        assert!(dh_ok(wire_sa::DH_ECP_256));
+        assert!(!dh_ok(0));
+        assert!(!dh_ok(1));
+        assert!(!dh_ok(2));
+        assert!(!dh_ok(999));
+    }
 }

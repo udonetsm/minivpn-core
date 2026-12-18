@@ -33,7 +33,7 @@ pub enum Delete<'a> {
 impl<'a> Delete<'a> {
     /// Parses a body without the generic header (RFC 7296, section 3.11).
     /// An unknown protocol or inconsistent sizes are `Malformed`.
-    pub fn doit(body: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(body: &'a [u8]) -> Result<Self, Error> {
         if body.len() < FIXED_LEN {
             return Err(Error::Malformed);
         }
@@ -44,7 +44,7 @@ impl<'a> Delete<'a> {
             PROTOCOL_IKE if size == 0 && count == 0 && rest.is_empty() => Ok(Delete::Ike),
             protocol @ (PROTOCOL_AH | PROTOCOL_ESP) if size == SPI_LEN => {
                 let (spis, tail) = rest.as_chunks::<SPI_LEN>();
-                if !tail.is_empty() || spis.len() != count {
+                if !tail.is_empty() || spis.len() != count || spis.is_empty() {
                     return Err(Error::Malformed);
                 }
                 Ok(Delete::Child { protocol, spis })
@@ -74,5 +74,86 @@ impl<'a> Delete<'a> {
         out[2..FIXED_LEN].copy_from_slice(&count.to_be_bytes());
         out[FIXED_LEN..].copy_from_slice(spis.as_flattened());
         Ok(len)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc7296_sec3_11_private_payload_constant() {
+        // RFC 7296, Section 3.2 & Section 3.11: Delete Payload type MUST be 42
+        assert_eq!(PAYLOAD, 42);
+    }
+
+    #[test]
+    fn rfc7296_sec3_11_private_protocol_constants() {
+        // RFC 7296, Section 3.11: Protocol IDs for Delete Payload
+        // IKE = 1, AH = 2, ESP = 3
+        assert_eq!(PROTOCOL_IKE, 1);
+        assert_eq!(PROTOCOL_AH, 2);
+        assert_eq!(PROTOCOL_ESP, 3);
+    }
+
+    #[test]
+    fn rfc7296_sec3_11_private_fixed_len_constant() {
+        // RFC 7296, Section 3.11: Fixed header length (Protocol ID 1B + SPI Size 1B + Num of SPIs 2B) MUST be 4 octets
+        assert_eq!(FIXED_LEN, 4);
+    }
+
+    #[test]
+    fn rfc7296_sec3_11_private_spi_len_constant() {
+        // RFC 7296, Section 3.11: SPI size for AH and ESP MUST be 4 octets
+        assert_eq!(SPI_LEN, 4);
+    }
+
+    #[test]
+    fn rfc7296_sec3_11_unit_parse_ike() {
+        // RFC 7296, Section 3.11: Parsing IKE Delete body (Protocol 1, SPI Size 0, Count 0)
+        let body = [PROTOCOL_IKE, 0, 0, 0];
+        let delete = Delete::parse(&body).expect("Valid IKE Delete body MUST be parsed successfully");
+        assert_eq!(delete, Delete::Ike);
+    }
+
+    #[test]
+    fn rfc7296_sec3_11_unit_parse_child_esp() {
+        // RFC 7296, Section 3.11: Parsing ESP Child Delete body with 1 SPI
+        let body = [PROTOCOL_ESP, 4, 0, 1, 0x11, 0x22, 0x33, 0x44];
+        let delete = Delete::parse(&body).expect("Valid ESP Delete body MUST be parsed successfully");
+        assert_eq!(
+            delete,
+            Delete::Child {
+                protocol: PROTOCOL_ESP,
+                spis: &[[0x11, 0x22, 0x33, 0x44]],
+            }
+        );
+    }
+
+    #[test]
+    fn rfc7296_sec3_11_unit_parse_malformed_short_body() {
+        // RFC 7296, Section 3.11: Body shorter than FIXED_LEN (4 octets) MUST return Error::Malformed
+        let body = [PROTOCOL_IKE, 0, 0];
+        let err = Delete::parse(&body).expect_err("Body shorter than FIXED_LEN MUST return Error::Malformed");
+        assert_eq!(err, Error::Malformed);
+    }
+
+    #[test]
+    fn rfc7296_sec3_11_unit_write_ike() {
+        // RFC 7296, Section 3.11: Writing IKE Delete payload
+        let delete = Delete::Ike;
+        let mut buf = [0u8; 4];
+        let len = delete.write(&mut buf).expect("Writing IKE Delete payload MUST succeed");
+        assert_eq!(len, 4);
+        assert_eq!(buf, [PROTOCOL_IKE, 0, 0, 0]);
+    }
+
+    #[test]
+    fn rfc7296_sec3_11_unit_write_buffer_too_small() {
+        // RFC 7296, Section 3.11: Output buffer smaller than required MUST return Error::BufferTooSmall
+        let delete = Delete::Ike;
+        let mut buf = [0u8; 3];
+        let err = delete.write(&mut buf).expect_err("Buffer too small MUST return Error::BufferTooSmall");
+        assert_eq!(err, Error::BufferTooSmall);
     }
 }

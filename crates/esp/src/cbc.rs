@@ -199,3 +199,71 @@ impl Transform for Cbc {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // RFC 3602, section 2.4: AES has a fixed block size of 16 octets (128 bits).
+    #[test]
+    fn rfc3602_2_4_unit_block_len_constant() {
+        assert_eq!(BLOCK_LEN, 16);
+    }
+
+    // RFC 2404: AUTH_HMAC_SHA1_96 transform identifier is 2.
+    #[test]
+    fn rfc2404_unit_auth_sha1_96_constant() {
+        assert_eq!(AUTH_SHA1_96, 2);
+    }
+
+    // RFC 4868, section 2.6: AUTH_HMAC_SHA2_256_128 transform identifier is 12.
+    #[test]
+    fn rfc4868_2_6_unit_auth_sha256_128_constant() {
+        assert_eq!(AUTH_SHA256_128, 12);
+    }
+
+    // RFC 3602, section 2.1: Key length MUST be 128 or 256 bits for AES-CBC.
+    #[test]
+    fn rfc3602_2_1_unit_cbc_new_invalid_key_bits_error() {
+        assert_eq!(
+            Cbc::new(192, AUTH_SHA1_96, &[0; 44]).err(),
+            Some(Error::Unsupported)
+        );
+    }
+
+    // RFC 7296, section 3.3.2: Integrity algorithm ID must be supported.
+    #[test]
+    fn rfc2404_unit_cbc_new_invalid_auth_algo_error() {
+        assert_eq!(
+            Cbc::new(128, 999, &[0; 36]).err(),
+            Some(Error::Unsupported)
+        );
+    }
+
+    // RFC 3602 / RFC 2404: Total keymat length must equal encryption key length plus authentication key length.
+    #[test]
+    fn rfc3602_unit_cbc_new_keymat_length_mismatch_error() {
+        assert_eq!(
+            Cbc::new(128, AUTH_SHA1_96, &[0; 10]).err(),
+            Some(Error::KeyLength)
+        );
+    }
+
+    // RFC 2404: HMAC-SHA1-96 produces a 12-octet (96-bit) ICV.
+    #[test]
+    fn rfc2404_unit_cbc_aes128_sha1_icv_len() {
+        let cbc = Cbc::new(128, AUTH_SHA1_96, &[0; 36]).unwrap();
+        assert_eq!(cbc.icv_len(), 12);
+        assert_eq!(cbc.iv_len(), 16);
+        assert_eq!(cbc.block_len(), 16);
+    }
+
+    // RFC 4868, section 2.6: HMAC-SHA256-128 produces a 16-octet (128-bit) ICV.
+    #[test]
+    fn rfc4868_2_6_unit_cbc_aes256_sha256_icv_len() {
+        let cbc = Cbc::new(256, AUTH_SHA256_128, &[0; 64]).unwrap();
+        assert_eq!(cbc.icv_len(), 16);
+        assert_eq!(cbc.iv_len(), 16);
+        assert_eq!(cbc.block_len(), 16);
+    }
+}

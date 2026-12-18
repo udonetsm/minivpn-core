@@ -33,7 +33,7 @@ pub struct Id<'a> {
 impl<'a> Id<'a> {
     /// Parses a body without the generic header (RFC 7296, section 3.5).
     /// Empty data or an address of a wrong size is `Malformed`.
-    pub fn doit(body: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(body: &'a [u8]) -> Result<Self, Error> {
         if body.len() <= FIXED_LEN {
             return Err(Error::Malformed);
         }
