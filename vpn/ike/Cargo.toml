@@ -1,8 +1,0 @@
-[package]
-name = "ike"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-ike-wire = { path = "../ike-wire" }
-ike-crypto = { path = "../ike-crypto" }
